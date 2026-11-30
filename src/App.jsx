@@ -520,6 +520,7 @@ export default function App() {
   const [loadingApp, setLoadingApp] = useState(true);
   const [authUser, setAuthUser] = useState(null);
   const [profile, setProfile] = useState(null);
+  const [loadingProfile, setLoadingProfile] = useState(false);
   const [impersonatedTenantId, setImpersonatedTenantId] = useState(null);
 
   const [publicSlug, setPublicSlug] = useState(() => safeDecodeSlug(window.location.pathname));
@@ -569,6 +570,9 @@ export default function App() {
   };
 
   const loadPlatformData = async (currentUser = null) => {
+    if (currentUser) {
+      setLoadingProfile(true);
+    }
     try {
       const [
         { data: tenantsData },
@@ -637,6 +641,7 @@ export default function App() {
       notify('Erro ao sincronizar dados. Verifique sua conexão e tente novamente.');
     } finally {
       setLoadingApp(false);
+      setLoadingProfile(false);
     }
   };
 
@@ -652,6 +657,7 @@ export default function App() {
     const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
       if (!isMounted) return;
       const u = session?.user ?? null;
+      setLoadingProfile(Boolean(u));
       setAuthUser(u);
       loadPlatformData(u);
     });
@@ -690,6 +696,7 @@ export default function App() {
 
   const handleLogout = async () => {
     await supabase.auth.signOut();
+    setLoadingProfile(false);
     setImpersonatedTenantId(null);
     setProfile(null);
     notify('Sessão encerrada.');
@@ -753,6 +760,7 @@ export default function App() {
           <span>{toast}</span>
         </div>
       )}
+
 
       {impersonatedTenantId && (
         <div className="bg-gradient-to-r from-amber-500 to-amber-400 text-zinc-950 px-4 py-2.5 text-xs font-extrabold flex items-center justify-between sticky top-0 z-50 shadow-lg">
@@ -842,7 +850,16 @@ export default function App() {
           )
         )}
 
-        {authUser && !profile && !impersonatedTenantId && (
+      {authUser && loadingProfile && !profile && (
+        <div className="relative z-10 min-h-screen flex flex-col items-center justify-center gap-3 text-zinc-300">
+          <Loader2 className="w-6 h-6 text-amber-400 animate-spin" />
+          <span className="text-xs font-bold uppercase tracking-widest text-zinc-400">
+            Validando permissões de acesso...
+          </span>
+        </div>
+      )}
+
+        {authUser && !loadingProfile && !profile && !impersonatedTenantId && (
           <div className="min-h-screen flex flex-col items-center justify-center p-4 text-center">
             <div className="max-w-md w-full bg-zinc-900 border border-zinc-800 rounded-3xl p-6 space-y-4 shadow-2xl">
               <AlertTriangle className="w-8 h-8 text-amber-400 mx-auto" />
