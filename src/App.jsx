@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Scissors, Calendar, Users, Shield, Crown, CheckCircle2,
   XCircle, Plus, Minus, Lock, Unlock, LogOut, ArrowLeft,
@@ -66,8 +66,13 @@ const WEEK_DAYS_OPTIONS = [
 
 const toMinutes = (hhmm) => {
   if (!hhmm || typeof hhmm !== 'string' || !hhmm.includes(':')) return null;
-  const [h, m] = hhmm.split(':').map(Number);
-  if (Number.isNaN(h) || Number.isNaN(m)) return null;
+  const parts = hhmm.trim().split(':');
+  if (parts.length < 2) return null;
+  const h = Number(parts[0]);
+  const m = Number(parts[1]);
+  if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23 || m < 0 || m > 59) {
+    return null;
+  }
   return h * 60 + m;
 };
 
@@ -113,6 +118,40 @@ const getShopSlotsForDate = (shop, dateStr) => {
   return slots;
 };
 
+const getBookedTimesForCapacity = ({
+  appointments = [],
+  barbers = [],
+  date,
+  selectedBarberId = '',
+  ignoreAppointmentId = null,
+}) => {
+  if (!date) return [];
+  const activeBarbersCount = Math.max(
+    1,
+    barbers.filter((b) => b.active !== false).length
+  );
+
+  const dayApts = appointments.filter(
+    (a) =>
+      a.date === date &&
+      a.status !== 'cancelled' &&
+      a.status !== 'no_show' &&
+      (!ignoreAppointmentId || a.id !== ignoreAppointmentId)
+  );
+
+  const slotsInDay = Array.from(
+    new Set(dayApts.map((a) => a.time?.slice(0, 5)).filter(Boolean))
+  );
+
+  return slotsInDay.filter((slot) => {
+    const slotApts = dayApts.filter((a) => a.time?.slice(0, 5) === slot);
+    if (selectedBarberId) {
+      return slotApts.some((a) => a.barber_id === selectedBarberId);
+    }
+    return slotApts.length >= activeBarbersCount;
+  });
+};
+
 /* ============================================================================
    COMPONENTES REUTILIZÁVEIS: FORMA DE PAGAMENTO E PRODUTOS EXTRAS
    ============================================================================ */
@@ -134,12 +173,22 @@ const getPaymentMethodInfo = (methodId) =>
 /* ============================================================================
    HELPERS DE FUSO HORÁRIO LOCAL (BUG DAS 21H UTC) E CÁLCULO SERVIÇO X PRODUTO
    ============================================================================ */
-const getLocalTodayStr = (dateObj = new Date()) => {
-  const y = dateObj.getFullYear();
-  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
-  const d = String(dateObj.getDate()).padStart(2, '0');
+const getLocalDateString = (dateObj = new Date()) => {
+  const dt = dateObj instanceof Date ? dateObj : new Date(dateObj);
+  if (Number.isNaN(dt.getTime())) {
+    const fallback = new Date();
+    const fy = fallback.getFullYear();
+    const fm = String(fallback.getMonth() + 1).padStart(2, '0');
+    const fd = String(fallback.getDate()).padStart(2, '0');
+    return `${fy}-${fm}-${fd}`;
+  }
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
 };
+
+const getLocalTodayStr = (dateObj = new Date()) => getLocalDateString(dateObj);
 
 const getLocalCurrentMonth = (dateObj = new Date()) => {
   const y = dateObj.getFullYear();
@@ -147,21 +196,32 @@ const getLocalCurrentMonth = (dateObj = new Date()) => {
   return `${y}-${m}`;
 };
 
+const parseSafeMoney = (val, fallback = 0) => {
+  if (typeof val === 'number') return Number.isFinite(val) ? val : fallback;
+  const str = String(val ?? '').trim().replace(/\s+/g, '');
+  if (!str) return fallback;
+  const normalized = str.includes(',')
+    ? str.replace(/\./g, '').replace(',', '.')
+    : str;
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) ? parsed : fallback;
+};
+
 const getAppointmentProductsTotal = (apt) => {
   const items = Array.isArray(apt?.selected_products) ? apt.selected_products : [];
   return items.reduce((sum, item) => {
-    const qty = Math.max(0, Number(item?.quantity || 0));
-    const unit = Number(item?.unit_price ?? item?.price ?? 0);
+    const qty = Math.max(0, parseSafeMoney(item?.quantity, 0));
+    const unit = parseSafeMoney(item?.unit_price ?? item?.price, 0);
     const lineTotal =
       item?.subtotal !== undefined && item?.subtotal !== null
-        ? Number(item.subtotal)
+        ? parseSafeMoney(item.subtotal, 0)
         : unit * qty;
     return sum + (Number.isFinite(lineTotal) ? lineTotal : 0);
   }, 0);
 };
 
 const getAppointmentServiceAmount = (apt) => {
-  const snapshot = Number(apt?.price_snapshot || 0);
+  const snapshot = parseSafeMoney(apt?.price_snapshot, 0);
   const prodTotal = getAppointmentProductsTotal(apt);
   return Math.max(0, snapshot - prodTotal);
 };
@@ -416,8 +476,14 @@ function ProductSelectorBlock({ products = [], selectedProducts = {}, onChangeQt
   );
 }
 
+const normalizePhoneForMatch = (rawPhone) => {
+  const digits = String(rawPhone || '').trim().replace(/\D/g, '').replace(/^0+/, '');
+  if (!digits) return '';
+  return digits.startsWith('55') && digits.length >= 12 ? digits.slice(2) : digits;
+};
+
 const formatWhatsAppNumber = (rawPhone) => {
-  const digits = (rawPhone || '').replace(/\D/g, '');
+  const digits = String(rawPhone || '').trim().replace(/\D/g, '').replace(/^0+/, '');
   if (!digits) return '';
   return digits.startsWith('55') && digits.length >= 12 ? digits : `55${digits}`;
 };
@@ -433,8 +499,21 @@ const getHoursUntilAppointment = (dateStr, timeStr) => {
   if (!dateStr || !timeStr) return 0;
   const cleanTime = timeStr.slice(0, 5);
   const aptDate = new Date(`${dateStr}T${cleanTime}:00`);
+  if (Number.isNaN(aptDate.getTime())) return 0;
   const now = new Date();
   return (aptDate.getTime() - now.getTime()) / (1000 * 60 * 60);
+};
+
+const safeDecodeSlug = (pathname) => {
+  if (!pathname || !pathname.startsWith('/b/')) return null;
+  const raw = pathname.replace('/b/', '').replace(/\/$/, '');
+  if (!raw) return null;
+  try {
+    return decodeURIComponent(raw);
+  } catch (err) {
+    console.warn('Slug inválido na URL:', raw, err);
+    return raw;
+  }
 };
 
 export default function App() {
@@ -443,13 +522,7 @@ export default function App() {
   const [profile, setProfile] = useState(null);
   const [impersonatedTenantId, setImpersonatedTenantId] = useState(null);
 
-  const [publicSlug, setPublicSlug] = useState(() => {
-    const path = window.location.pathname;
-    if (path.startsWith('/b/')) {
-      return decodeURIComponent(path.replace('/b/', '').replace(/\/$/, ''));
-    }
-    return null;
-  });
+  const [publicSlug, setPublicSlug] = useState(() => safeDecodeSlug(window.location.pathname));
 
   const [tenants, setTenants] = useState([]);
   const [services, setServices] = useState([]);
@@ -468,11 +541,26 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState('');
   const [toast, setToast] = useState(null);
+  const toastTimerRef = useRef(null);
 
   const notify = (msg) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 3500);
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 3500);
   };
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   const copyBookingLink = (slug) => {
     const url = `${window.location.origin}/b/${slug}`;
@@ -487,31 +575,49 @@ export default function App() {
         { data: servicesData },
         { data: barbersData },
         { data: aptData },
-        { data: clientsData },
         { data: productsData },
-        { data: expensesData },
-        { data: salesData },
-        cashSessionsRes,
-        cashMovementsRes,
       ] = await Promise.all([
         supabase.from('tenants').select('*').order('created_at', { ascending: false }),
         supabase.from('services').select('*').eq('active', true).order('name', { ascending: true }),
         supabase.from('barbers').select('*').order('name', { ascending: true }),
         supabase.from('appointments').select('*').order('date', { ascending: false }),
-        supabase.from('clients').select('*').order('last_visit', { ascending: false }),
         supabase.from('products').select('*').eq('active', true).order('name', { ascending: true }),
-        supabase.from('expenses').select('*').order('date', { ascending: false }),
-        supabase.from('product_sales').select('*').order('sold_at', { ascending: false }),
-        supabase.from('cash_sessions').select('*').order('opened_at', { ascending: false }),
-        supabase.from('cash_movements').select('*').order('created_at', { ascending: false }),
       ]);
 
       setTenants(tenantsData || []);
       setServices(servicesData || []);
       setBarbers(barbersData || []);
       setAppointments(aptData || []);
-      setClients(clientsData || []);
       setProducts(productsData || []);
+
+      // Isolamento público: evita consultar tabelas administrativas sem usuário autenticado
+      if (!currentUser) {
+        setClients([]);
+        setExpenses([]);
+        setProductSales([]);
+        setCashSessions([]);
+        setCashMovements([]);
+        setProfile(null);
+        return;
+      }
+
+      const [
+        { data: clientsData },
+        { data: expensesData },
+        { data: salesData },
+        cashSessionsRes,
+        cashMovementsRes,
+        profileRes,
+      ] = await Promise.all([
+        supabase.from('clients').select('*').order('last_visit', { ascending: false }),
+        supabase.from('expenses').select('*').order('date', { ascending: false }),
+        supabase.from('product_sales').select('*').order('sold_at', { ascending: false }),
+        supabase.from('cash_sessions').select('*').order('opened_at', { ascending: false }),
+        supabase.from('cash_movements').select('*').order('created_at', { ascending: false }),
+        supabase.from('profiles').select('*').eq('id', currentUser.id).maybeSingle(),
+      ]);
+
+      setClients(clientsData || []);
       setExpenses(expensesData || []);
       setProductSales(salesData || []);
       if (cashSessionsRes?.error) {
@@ -520,46 +626,40 @@ export default function App() {
       if (cashMovementsRes?.error) {
         console.error('Erro ao carregar cash_movements:', cashMovementsRes.error);
       }
+      if (profileRes?.error) {
+        console.error('Erro ao carregar profile:', profileRes.error);
+      }
       setCashSessions(cashSessionsRes?.error ? [] : (cashSessionsRes?.data || []));
       setCashMovements(cashMovementsRes?.error ? [] : (cashMovementsRes?.data || []));
-
-      if (currentUser) {
-        const { data: prof } = await supabase
-          .from('profiles')
-          .select('*')
-          .eq('id', currentUser.id)
-          .single();
-        setProfile(prof || null);
-      } else {
-        setProfile(null);
-      }
+      setProfile(profileRes?.data || null);
+    } catch (err) {
+      console.error('Erro ao carregar dados da plataforma:', err);
+      notify('Erro ao sincronizar dados. Verifique sua conexão e tente novamente.');
     } finally {
       setLoadingApp(false);
     }
   };
 
   useEffect(() => {
+    let isMounted = true;
+
     const handlePopState = () => {
-      const path = window.location.pathname;
-      setPublicSlug(path.startsWith('/b/') ? decodeURIComponent(path.replace('/b/', '').replace(/\/$/, '')) : null);
+      setPublicSlug(safeDecodeSlug(window.location.pathname));
     };
     window.addEventListener('popstate', handlePopState);
 
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      const u = session?.user ?? null;
-      setAuthUser(u);
-      loadPlatformData(u);
-    });
-
+    // Listener único de autenticação (evita duplo carregamento inicial getSession + onAuthStateChange)
     const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!isMounted) return;
       const u = session?.user ?? null;
       setAuthUser(u);
       loadPlatformData(u);
     });
 
     return () => {
+      isMounted = false;
       window.removeEventListener('popstate', handlePopState);
-      listener.subscription.unsubscribe();
+      listener?.subscription?.unsubscribe();
     };
   }, []);
 
@@ -686,33 +786,85 @@ export default function App() {
         )}
 
         {authUser && (profile?.role === 'owner' || profile?.role === 'barber' || impersonatedTenantId) && (
-          <OwnerDashboardShell
-            key={activeTenantId || 'no-tenant'}
-            authUser={authUser}
-            profile={profile}
-            tenant={activeTenant}
-            services={services.filter((s) => s.tenant_id === activeTenantId)}
-            barbers={barbers.filter((b) => b.tenant_id === activeTenantId)}
-            appointments={appointments.filter((a) => a.tenant_id === activeTenantId)}
-            clients={clients.filter((c) => c.tenant_id === activeTenantId)}
-            products={products.filter((p) => p.tenant_id === activeTenantId)}
-            expenses={expenses.filter((e) => e.tenant_id === activeTenantId)}
-            productSales={productSales.filter((s) => s.tenant_id === activeTenantId)}
-            cashSessions={cashSessions.filter((cs) => cs.tenant_id === activeTenantId)}
-            cashMovements={cashMovements.filter((cm) => cm.tenant_id === activeTenantId)}
-            onCopyLink={() => activeTenant && copyBookingLink(activeTenant.slug)}
-            onRefresh={() => loadPlatformData(authUser)}
-            onLogout={handleLogout}
-            notify={notify}
-          />
+          activeTenant ? (
+            <OwnerDashboardShell
+              key={activeTenantId}
+              authUser={authUser}
+              profile={profile}
+              tenant={activeTenant}
+              services={services.filter((s) => s.tenant_id === activeTenantId)}
+              barbers={barbers.filter((b) => b.tenant_id === activeTenantId)}
+              appointments={appointments.filter((a) => a.tenant_id === activeTenantId)}
+              clients={clients.filter((c) => c.tenant_id === activeTenantId)}
+              products={products.filter((p) => p.tenant_id === activeTenantId)}
+              expenses={expenses.filter((e) => e.tenant_id === activeTenantId)}
+              productSales={productSales.filter((s) => s.tenant_id === activeTenantId)}
+              cashSessions={cashSessions.filter((cs) => cs.tenant_id === activeTenantId)}
+              cashMovements={cashMovements.filter((cm) => cm.tenant_id === activeTenantId)}
+              onCopyLink={() => copyBookingLink(activeTenant.slug)}
+              onRefresh={() => loadPlatformData(authUser)}
+              onLogout={handleLogout}
+              notify={notify}
+            />
+          ) : (
+            <div className="min-h-screen flex flex-col items-center justify-center p-4 text-center">
+              <div className="max-w-md w-full bg-zinc-900 border border-zinc-800 rounded-3xl p-6 space-y-4 shadow-2xl">
+                <Store className="w-8 h-8 text-amber-400 mx-auto" />
+                <h2 className="text-base font-bold text-white">Barbearia não encontrada ou inativa</h2>
+                <p className="text-xs text-zinc-400">
+                  Não foi possível carregar os dados da unidade vinculada a este perfil no momento.
+                </p>
+                <div className="flex items-center justify-center gap-2 pt-2">
+                  <button
+                    onClick={() => loadPlatformData(authUser)}
+                    className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-bold text-xs transition"
+                  >
+                    Tentar novamente
+                  </button>
+                  {impersonatedTenantId ? (
+                    <button
+                      onClick={() => setImpersonatedTenantId(null)}
+                      className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs transition"
+                    >
+                      Voltar ao Console
+                    </button>
+                  ) : (
+                    <button
+                      onClick={handleLogout}
+                      className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs transition"
+                    >
+                      Sair
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )
         )}
 
         {authUser && !profile && !impersonatedTenantId && (
           <div className="min-h-screen flex flex-col items-center justify-center p-4 text-center">
-            <p className="text-zinc-300 font-semibold mb-4">Carregando permissões da conta...</p>
-            <button onClick={handleLogout} className="px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 font-bold text-sm">
-              Sair e tentar novamente
-            </button>
+            <div className="max-w-md w-full bg-zinc-900 border border-zinc-800 rounded-3xl p-6 space-y-4 shadow-2xl">
+              <AlertTriangle className="w-8 h-8 text-amber-400 mx-auto" />
+              <h2 className="text-base font-bold text-white">Perfil de acesso não encontrado</h2>
+              <p className="text-xs text-zinc-400">
+                Sua sessão está ativa, mas não foi possível localizar as permissões da sua conta.
+              </p>
+              <div className="flex items-center justify-center gap-2 pt-2">
+                <button
+                  onClick={() => loadPlatformData(authUser)}
+                  className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-bold text-xs transition"
+                >
+                  Recarregar
+                </button>
+                <button
+                  onClick={handleLogout}
+                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs transition"
+                >
+                  Sair e tentar novamente
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>
@@ -793,7 +945,7 @@ function DedicatedShopBookingPage({
   onAppointmentChanged,
   notify,
 }) {
-  const todayStr = getLocalTodayStr();
+  const todayStr = getLocalDateString();
   const [publicMode, setPublicMode] = useState('book'); // 'book' | 'manage'
 
   // Estados de Novo Agendamento
@@ -924,7 +1076,7 @@ function DedicatedShopBookingPage({
 
     const cleanName = clientName.trim();
     const cleanPhone = clientPhone.trim();
-    const phoneDigits = cleanPhone.replace(/\D/g, '');
+    const phoneDigits = normalizePhoneForMatch(cleanPhone);
     const paymentLabel = getPaymentMethodInfo(paymentMethod).label;
 
     const { error } = await supabase.from('appointments').insert({
@@ -1060,11 +1212,11 @@ function DedicatedShopBookingPage({
   };
 
   // Filtra agendamentos futuros do cliente pelo telefone digitado
-  const lookupDigits = lookupPhone.replace(/\D/g, '');
+  const lookupDigits = normalizePhoneForMatch(lookupPhone);
   const clientUpcomingAppointments =
     lookupDigits.length >= 8
       ? allShopAppointments.filter((a) => {
-          const aptDigits = (a.client_phone || '').replace(/\D/g, '');
+          const aptDigits = normalizePhoneForMatch(a.client_phone);
           return (
             a.status === 'scheduled' &&
             a.date >= todayStr &&
@@ -1193,6 +1345,21 @@ function DedicatedShopBookingPage({
       return slotApts.some((a) => a.barber_id === rescheduleTarget.barber_id);
     }
     return slotApts.length >= activeBarbersCount;
+  };
+
+  const showBarbersStep = isModuleEnabled(shop, 'barbeiros');
+  const showProductsStep = isModuleEnabled(shop, 'estoque');
+  const visibleStepKeys = [
+    'service',
+    ...(showBarbersStep ? ['barber'] : []),
+    'datetime',
+    ...(showProductsStep ? ['products'] : []),
+    'payment',
+    'client',
+  ];
+  const getStepNumber = (stepKey) => {
+    const idx = visibleStepKeys.indexOf(stepKey);
+    return idx >= 0 ? idx + 1 : 1;
   };
 
   return (
@@ -1328,7 +1495,7 @@ function DedicatedShopBookingPage({
               <div className="bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-5 sm:p-6">
                 <div className="flex items-center gap-2.5 mb-4">
                   <span className="w-6 h-6 rounded-lg bg-amber-500 text-zinc-950 font-black text-xs flex items-center justify-center">
-                    1
+                    {getStepNumber('service')}
                   </span>
                   <h2 className="font-black text-sm uppercase tracking-wider text-white">Escolha o Serviço</h2>
                 </div>
@@ -1372,11 +1539,11 @@ function DedicatedShopBookingPage({
               </div>
 
               {/* PASSO 2: PROFISSIONAL */}
-              {isModuleEnabled(shop, 'barbeiros') && (
+              {showBarbersStep && (
               <div className="bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-5 sm:p-6">
                 <div className="flex items-center gap-2.5 mb-4">
                   <span className="w-6 h-6 rounded-lg bg-amber-500 text-zinc-950 font-black text-xs flex items-center justify-center">
-                    2
+                    {getStepNumber('barber')}
                   </span>
                   <h2 className="font-black text-sm uppercase tracking-wider text-white">Escolha o Profissional</h2>
                 </div>
@@ -1434,7 +1601,7 @@ function DedicatedShopBookingPage({
                 <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                   <div className="flex items-center gap-2.5">
                     <span className="w-6 h-6 rounded-lg bg-amber-500 text-zinc-950 font-black text-xs flex items-center justify-center">
-                      3
+                      {getStepNumber('datetime')}
                     </span>
                     <h2 className="font-black text-sm uppercase tracking-wider text-white">Data e Horário</h2>
                   </div>
@@ -1485,12 +1652,12 @@ function DedicatedShopBookingPage({
               </div>
 
               {/* PASSO 4: PRODUTOS EXTRAS (OPCIONAL) */}
-              {isModuleEnabled(shop, 'estoque') && (
+              {showProductsStep && (
               <div className="bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-5 sm:p-6">
                 <div className="flex items-center justify-between gap-2 mb-4">
                   <div className="flex items-center gap-2.5">
                     <span className="w-6 h-6 rounded-lg bg-amber-500 text-zinc-950 font-black text-xs flex items-center justify-center">
-                      4
+                      {getStepNumber('products')}
                     </span>
                     <h2 className="font-black text-sm uppercase tracking-wider text-white">
                       Produtos Extras <span className="text-zinc-500 font-semibold normal-case">(Opcional)</span>
@@ -1516,7 +1683,7 @@ function DedicatedShopBookingPage({
               <div className="bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-5 sm:p-6">
                 <div className="flex items-center gap-2.5 mb-4">
                   <span className="w-6 h-6 rounded-lg bg-amber-500 text-zinc-950 font-black text-xs flex items-center justify-center">
-                    5
+                    {getStepNumber('payment')}
                   </span>
                   <h2 className="font-black text-sm uppercase tracking-wider text-white">
                     Forma de Pagamento
@@ -1530,7 +1697,7 @@ function DedicatedShopBookingPage({
               <div className="bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-5 sm:p-6">
                 <div className="flex items-center gap-2.5 mb-4">
                   <span className="w-6 h-6 rounded-lg bg-amber-500 text-zinc-950 font-black text-xs flex items-center justify-center">
-                    6
+                    {getStepNumber('client')}
                   </span>
                   <h2 className="font-black text-sm uppercase tracking-wider text-white">Seus Dados (WhatsApp)</h2>
                 </div>
@@ -2849,7 +3016,7 @@ function OwnerDashboardShell({
   const [barberCommission, setBarberCommission] = useState('50');
 
   const currentMonth = getLocalCurrentMonth();
-  const todayStr = getLocalTodayStr();
+  const todayStr = getLocalDateString();
   const [selectedMonth, setSelectedMonth] = useState(currentMonth);
   const [agendaMonth, setAgendaMonth] = useState(currentMonth);
   const [agendaStatusFilter, setAgendaStatusFilter] = useState('all'); // 'all' | 'scheduled' | 'completed' | 'cancelled'
@@ -3039,8 +3206,8 @@ function OwnerDashboardShell({
 
   const handleAddClientManual = async (e) => {
     e.preventDefault();
-    const digits = newClientPhone.replace(/\D/g, '');
-    if (!newClientName || !digits) return;
+    const digits = normalizePhoneForMatch(newClientPhone);
+    if (!newClientName.trim() || !digits) return;
 
     const { error } = await supabase.from('clients').upsert(
       {
@@ -3095,11 +3262,11 @@ function OwnerDashboardShell({
 
     const chosenService = services.find((s) => s.id === editServiceId);
     const existingProductsTotal = Array.isArray(editingApt.selected_products)
-      ? editingApt.selected_products.reduce((acc, item) => acc + Number(item.subtotal || 0), 0)
+      ? editingApt.selected_products.reduce((acc, item) => acc + parseSafeMoney(item.subtotal, 0), 0)
       : 0;
     const updatedTotal = chosenService
-      ? Number(chosenService.price || 0) + existingProductsTotal
-      : editingApt.price_snapshot;
+      ? parseSafeMoney(chosenService.price, 0) + existingProductsTotal
+      : parseSafeMoney(editingApt.price_snapshot, 0);
 
     const preserveCompleted = editingApt.status === 'completed';
 
@@ -3139,16 +3306,13 @@ function OwnerDashboardShell({
   };
 
   const bookedTimesForEdit = editingApt
-    ? appointments
-        .filter(
-          (a) =>
-            a.id !== editingApt.id &&
-            a.status !== 'cancelled' &&
-            a.status !== 'no_show' &&
-            a.date === editDate &&
-            (!editBarberId || a.barber_id === editBarberId)
-        )
-        .map((a) => a.time?.slice(0, 5))
+    ? getBookedTimesForCapacity({
+        appointments,
+        barbers,
+        date: editDate,
+        selectedBarberId: editBarberId,
+        ignoreAppointmentId: editingApt.id,
+      })
     : [];
 
   // --- Funções de Seleção em Massa & Disparo Promocional ---
@@ -3481,8 +3645,10 @@ function OwnerDashboardShell({
 
     // Incrementa contador de faltas (no-show) na ficha do cliente
     if (nextStatus === 'no_show' && apt.client_phone) {
-      const digits = apt.client_phone.replace(/\D/g, '');
-      const matchedClient = clients.find((c) => c.phone_clean === digits);
+      const digits = normalizePhoneForMatch(apt.client_phone);
+      const matchedClient = clients.find(
+        (c) => normalizePhoneForMatch(c.phone_clean || c.phone) === digits
+      );
       if (matchedClient) {
         await supabase
           .from('clients')
@@ -3531,22 +3697,36 @@ function OwnerDashboardShell({
       }
     }
 
-    if (Array.isArray(apt.selected_products) && apt.selected_products.length > 0) {
+    if (
+      apt.status !== 'cancelled' &&
+      apt.status !== 'no_show' &&
+      Array.isArray(apt.selected_products) &&
+      apt.selected_products.length > 0
+    ) {
       for (const item of apt.selected_products) {
-        const prod = products.find((p) => p.id === item.product_id);
-        if (prod) {
+        const prodId = item.product_id || item.id;
+        const qty = Math.max(0, Number(item.quantity || 0));
+        if (!prodId || qty <= 0) continue;
+
+        const { data: freshProd } = await supabase
+          .from('products')
+          .select('id, stock_qty')
+          .eq('id', prodId)
+          .maybeSingle();
+
+        if (freshProd) {
           await supabase
             .from('products')
-            .update({ stock_qty: Number(prod.stock_qty || 0) + Number(item.quantity || 0) })
-            .eq('id', prod.id);
+            .update({ stock_qty: Number(freshProd.stock_qty || 0) + qty })
+            .eq('id', prodId);
         }
         const { data: matchingSale } = await supabase
           .from('product_sales')
           .select('id')
           .eq('tenant_id', tenant.id)
-          .eq('product_id', item.product_id)
+          .eq('product_id', prodId)
           .eq('sold_at', apt.date)
-          .eq('quantity', item.quantity)
+          .eq('quantity', qty)
           .limit(1)
           .maybeSingle();
 
@@ -3567,12 +3747,17 @@ function OwnerDashboardShell({
 
   const handleAddService = async (e) => {
     e.preventDefault();
-    if (!srvName || !srvPrice) return;
+    const parsedPrice = parseSafeMoney(srvPrice, NaN);
+    const parsedDuration = parseInt(srvDuration, 10);
+    if (!srvName.trim() || !Number.isFinite(parsedPrice) || parsedPrice < 0) {
+      notify('Informe um nome e um preço válido para o serviço.');
+      return;
+    }
     await supabase.from('services').insert({
       tenant_id: tenant.id,
       name: srvName.trim(),
-      price: Number(srvPrice),
-      duration: Number(srvDuration) || 40,
+      price: parsedPrice,
+      duration: Number.isFinite(parsedDuration) && parsedDuration > 0 ? parsedDuration : 40,
       active: true,
     });
     setSrvName('');
@@ -3582,8 +3767,12 @@ function OwnerDashboardShell({
   };
 
   const handleSaveServicePrice = async (id) => {
-    if (!editPrice) return;
-    await supabase.from('services').update({ price: Number(editPrice) }).eq('id', id);
+    const parsedPrice = parseSafeMoney(editPrice, NaN);
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+      notify('Informe um valor numérico válido.');
+      return;
+    }
+    await supabase.from('services').update({ price: parsedPrice }).eq('id', id);
     setEditingServiceId(null);
     notify('Valor atualizado!');
     onRefresh();
@@ -3902,7 +4091,7 @@ function OwnerDashboardShell({
     }
     setCashActionLoading(true);
     try {
-      const openingVal = Math.max(0, Number(openSessionFloat) || 0);
+      const openingVal = Math.max(0, parseSafeMoney(openSessionFloat, 0));
       const { data, error } = await supabase
         .from('cash_sessions')
         .insert({
@@ -3944,7 +4133,7 @@ function OwnerDashboardShell({
 
     const sessionBarber = barbers.find((b) => b.id === activeCashSession.barber_id);
     const qty = Math.max(1, parseInt(cashEntryQty, 10) || 1);
-    const unitVal = Number(cashEntryUnitPrice) || 0;
+    const unitVal = parseSafeMoney(cashEntryUnitPrice, 0);
 
     if (cashEntryType === 'service') {
       if (!cashSelectedServiceId && !cashEntryDesc.trim()) {
@@ -4180,7 +4369,7 @@ function OwnerDashboardShell({
     setCashActionLoading(true);
     try {
       const summary = computeSessionSummary(closingSession);
-      const counted = Math.max(0, Number(closingCountedCash) || 0);
+      const counted = Math.max(0, parseSafeMoney(closingCountedCash, 0));
       const diff = Number((counted - summary.expectedCash).toFixed(2));
 
       const { error } = await supabase
@@ -4319,12 +4508,16 @@ function OwnerDashboardShell({
 
   const handleAddExpense = async (e) => {
     e.preventDefault();
-    if (!expDesc || !expAmount) return;
+    const parsedAmount = parseSafeMoney(expAmount, NaN);
+    if (!expDesc.trim() || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      notify('Informe uma descrição e um valor válido para a despesa.');
+      return;
+    }
     await supabase.from('expenses').insert({
       tenant_id: tenant.id,
       description: expDesc.trim(),
       category: expCategory,
-      amount: Number(expAmount),
+      amount: parsedAmount,
       date: `${selectedMonth}-15`,
     });
     setExpDesc('');
@@ -4341,14 +4534,20 @@ function OwnerDashboardShell({
 
   const handleAddProduct = async (e) => {
     e.preventDefault();
-    if (!prodName || !prodPrice) return;
+    const parsedSalePrice = parseSafeMoney(prodPrice, NaN);
+    const parsedCostPrice = Math.max(0, parseSafeMoney(prodCost, 0));
+    const parsedQty = Math.max(0, parseInt(prodQty, 10) || 0);
+    if (!prodName.trim() || !Number.isFinite(parsedSalePrice) || parsedSalePrice < 0) {
+      notify('Informe um nome e um preço de venda válido para o produto.');
+      return;
+    }
     await supabase.from('products').insert({
       tenant_id: tenant.id,
       name: prodName.trim(),
       category: prodCategory,
-      cost_price: Number(prodCost) || 0,
-      sale_price: Number(prodPrice),
-      stock_qty: Number(prodQty) || 0,
+      cost_price: parsedCostPrice,
+      sale_price: parsedSalePrice,
+      stock_qty: parsedQty,
       min_stock: 3,
       active: true,
     });
@@ -4397,10 +4596,7 @@ function OwnerDashboardShell({
     if (!isoStr) return '';
     const d = new Date(isoStr);
     if (Number.isNaN(d.getTime())) return String(isoStr).slice(0, 10);
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
+    return getLocalDateString(d);
   };
 
   const todayAppointments = scopedAppointments.filter(
@@ -5827,8 +6023,10 @@ function OwnerDashboardShell({
                 {filteredAgendaAppointments.map((a) => {
                   const srv = services.find((s) => s.id === a.service_id);
                   const brb = barbers.find((b) => b.id === a.barber_id);
-                  const phoneDigits = (a.client_phone || '').replace(/\D/g, '');
-                  const clientRecord = clients.find((c) => c.phone_clean === phoneDigits);
+                  const phoneDigits = normalizePhoneForMatch(a.client_phone);
+                  const clientRecord = clients.find(
+                    (c) => normalizePhoneForMatch(c.phone_clean || c.phone) === phoneDigits
+                  );
                   const extraProducts = Array.isArray(a.selected_products) ? a.selected_products : [];
 
                   return (
@@ -8345,7 +8543,7 @@ function ManualBookingModal({
   onCreated,
   notify,
 }) {
-  const todayStr = getLocalTodayStr();
+  const todayStr = getLocalDateString();
 
   const [selectedClientId, setSelectedClientId] = useState('');
   const [clientName, setClientName] = useState('');
@@ -8396,15 +8594,12 @@ function ManualBookingModal({
   const productsSubtotal = chosenProductsList.reduce((acc, item) => acc + item.subtotal, 0);
   const finalTotal = servicesSubtotal + productsSubtotal;
 
-  const bookedTimes = appointments
-    .filter(
-      (a) =>
-        a.status !== 'cancelled' &&
-        a.status !== 'no_show' &&
-        a.date === date &&
-        (!barberId || a.barber_id === barberId)
-    )
-    .map((a) => a.time?.slice(0, 5));
+  const bookedTimes = getBookedTimesForCapacity({
+    appointments,
+    barbers,
+    date,
+    selectedBarberId: barberId,
+  });
 
   const handleCreate = async (e) => {
     e.preventDefault();
@@ -8413,7 +8608,7 @@ function ManualBookingModal({
 
     const cleanName = clientName.trim();
     const cleanPhone = clientPhone.trim();
-    const phoneDigits = cleanPhone.replace(/\D/g, '');
+    const phoneDigits = normalizePhoneForMatch(cleanPhone);
 
     const { error } = await supabase.from('appointments').insert({
       tenant_id: tenant.id,
