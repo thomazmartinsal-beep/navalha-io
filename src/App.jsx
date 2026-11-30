@@ -7,7 +7,8 @@ import {
   Link2, ExternalLink, Copy, Clock, Phone,
   BarChart3, SlidersHorizontal, ChevronRight, MessageCircle, Megaphone, Search, Webhook,
   Smartphone, Play, Pause, Send, Upload, RefreshCw, UserX, CalendarClock,
-  CreditCard, Banknote, QrCode, FileText
+  CreditCard, Banknote, QrCode, FileText, Wallet, Key, UserPlus,
+  ArrowDownCircle, ArrowUpCircle, RotateCcw, Calculator, ToggleLeft, ToggleRight, Printer
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import AgendaCalendarReport from './AgendaCalendarReport';
@@ -172,6 +173,141 @@ function PaymentMethodBadge({ method }) {
   );
 }
 
+
+/* ============================================================================
+   FLAGS DE MÓDULOS POR BARBEARIA (CONTROLE DO SUPER ADMIN)
+   ============================================================================ */
+const TENANT_MODULES = [
+  {
+    key: 'servicos',
+    label: 'Serviços',
+    shortLabel: 'Serviços',
+    desc: 'Catálogo de serviços, preços e duração',
+  },
+  {
+    key: 'barbeiros',
+    label: 'Barbeiros',
+    shortLabel: 'Barbeiros',
+    desc: 'Equipe, comissões e login próprio de barbeiros',
+  },
+  {
+    key: 'fluxo_caixa',
+    label: 'Fluxo de Caixa',
+    shortLabel: 'Caixa',
+    desc: 'Abertura/fechamento de turno por barbeiro e PDV',
+  },
+  {
+    key: 'financeiro',
+    label: 'Financeiro Mensal',
+    shortLabel: 'Financeiro',
+    desc: 'DRE mensal, despesas, comissões e PDF mensal',
+  },
+  {
+    key: 'estoque',
+    label: 'Estoque',
+    shortLabel: 'Estoque',
+    desc: 'Produtos físicos, baixa de estoque e venda balcão',
+  },
+];
+
+const DEFAULT_ENABLED_MODULES = {
+  servicos: true,
+  barbeiros: true,
+  fluxo_caixa: true,
+  financeiro: true,
+  estoque: true,
+};
+
+const normalizeEnabledModules = (raw) => {
+  const base = { ...DEFAULT_ENABLED_MODULES };
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    TENANT_MODULES.forEach((m) => {
+      if (typeof raw[m.key] === 'boolean') {
+        base[m.key] = raw[m.key];
+      }
+    });
+  }
+  return base;
+};
+
+const isModuleEnabled = (tenant, moduleKey) => {
+  if (!tenant) return true;
+  if (!tenant.enabled_modules || typeof tenant.enabled_modules !== 'object') return true;
+  return tenant.enabled_modules[moduleKey] !== false;
+};
+
+const CASH_SHIFT_OPTIONS = [
+  { id: 'manha', label: 'Manhã' },
+  { id: 'tarde', label: 'Tarde' },
+  { id: 'noite', label: 'Noite' },
+  { id: 'integral', label: 'Integral' },
+];
+
+const getCashShiftLabel = (shiftId) =>
+  CASH_SHIFT_OPTIONS.find((s) => s.id === shiftId)?.label || 'Integral';
+
+const CASH_PAYMENT_OPTIONS = [
+  { id: 'pix', label: 'Pix' },
+  { id: 'credit_card', label: 'Cartão Crédito' },
+  { id: 'debit_card', label: 'Cartão Débito' },
+  { id: 'cash', label: 'Dinheiro' },
+];
+
+const getCashPaymentLabel = (methodId) =>
+  CASH_PAYMENT_OPTIONS.find((p) => p.id === methodId)?.label || 'Pix';
+
+function TenantModuleFlagsSelector({ value, onChange }) {
+  const flags = normalizeEnabledModules(value);
+  const toggleFlag = (key) => {
+    onChange({ ...flags, [key]: !flags[key] });
+  };
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between">
+        <label className="block text-xs font-bold text-zinc-400 uppercase">
+          Módulos Ativos desta Barbearia
+        </label>
+        <span className="text-[10px] font-bold text-amber-400">
+          {TENANT_MODULES.filter((m) => flags[m.key]).length}/{TENANT_MODULES.length} ativos
+        </span>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        {TENANT_MODULES.map((mod) => {
+          const enabled = flags[mod.key];
+          return (
+            <button
+              key={mod.key}
+              type="button"
+              onClick={() => toggleFlag(mod.key)}
+              className={`p-3 rounded-xl border text-left transition flex items-start justify-between gap-2 ${
+                enabled
+                  ? 'bg-emerald-500/10 border-emerald-500/40 text-white'
+                  : 'bg-zinc-950/80 border-zinc-800 text-zinc-500 hover:border-zinc-700'
+              }`}
+            >
+              <div className="min-w-0">
+                <p className={`text-xs font-black ${enabled ? 'text-white' : 'text-zinc-400'}`}>
+                  {mod.label}
+                </p>
+                <p className="text-[10px] text-zinc-500 leading-snug mt-0.5">{mod.desc}</p>
+              </div>
+              <span
+                className={`mt-0.5 shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black ${
+                  enabled
+                    ? 'bg-emerald-500/20 text-emerald-300'
+                    : 'bg-zinc-800 text-zinc-500'
+                }`}
+              >
+                {enabled ? 'ON' : 'OFF'}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function ProductSelectorBlock({ products = [], selectedProducts = {}, onChangeQty }) {
   const availableProducts = products.filter(
     (p) => p.active !== false && Number(p.stock_qty) > 0
@@ -282,6 +418,8 @@ export default function App() {
   const [products, setProducts] = useState([]);
   const [expenses, setExpenses] = useState([]);
   const [productSales, setProductSales] = useState([]);
+  const [cashSessions, setCashSessions] = useState([]);
+  const [cashMovements, setCashMovements] = useState([]);
 
   const [showLoginModal, setShowLoginModal] = useState(false);
   const [email, setEmail] = useState('');
@@ -312,15 +450,19 @@ export default function App() {
         { data: productsData },
         { data: expensesData },
         { data: salesData },
+        cashSessionsRes,
+        cashMovementsRes,
       ] = await Promise.all([
         supabase.from('tenants').select('*').order('created_at', { ascending: false }),
         supabase.from('services').select('*').eq('active', true).order('name', { ascending: true }),
-        supabase.from('barbers').select('*').eq('active', true).order('name', { ascending: true }),
+        supabase.from('barbers').select('*').order('name', { ascending: true }),
         supabase.from('appointments').select('*').order('date', { ascending: false }),
         supabase.from('clients').select('*').order('last_visit', { ascending: false }),
         supabase.from('products').select('*').eq('active', true).order('name', { ascending: true }),
         supabase.from('expenses').select('*').order('date', { ascending: false }),
         supabase.from('product_sales').select('*').order('sold_at', { ascending: false }),
+        supabase.from('cash_sessions').select('*').order('opened_at', { ascending: false }),
+        supabase.from('cash_movements').select('*').order('created_at', { ascending: false }),
       ]);
 
       setTenants(tenantsData || []);
@@ -331,6 +473,8 @@ export default function App() {
       setProducts(productsData || []);
       setExpenses(expensesData || []);
       setProductSales(salesData || []);
+      setCashSessions(cashSessionsRes?.error ? [] : (cashSessionsRes?.data || []));
+      setCashMovements(cashMovementsRes?.error ? [] : (cashMovementsRes?.data || []));
 
       if (currentUser) {
         const { data: prof } = await supabase
@@ -430,8 +574,16 @@ export default function App() {
           <DedicatedShopBookingPage
             shop={shop}
             services={shop ? services.filter((s) => s.tenant_id === shop.id) : []}
-            barbers={shop ? barbers.filter((b) => b.tenant_id === shop.id) : []}
-            products={shop ? products.filter((p) => p.tenant_id === shop.id) : []}
+            barbers={
+              shop && isModuleEnabled(shop, 'barbeiros')
+                ? barbers.filter((b) => b.tenant_id === shop.id && b.active !== false)
+                : []
+            }
+            products={
+              shop && isModuleEnabled(shop, 'estoque')
+                ? products.filter((p) => p.tenant_id === shop.id)
+                : []
+            }
             allShopAppointments={shop ? appointments.filter((a) => a.tenant_id === shop.id) : []}
             onAppointmentChanged={() => loadPlatformData(authUser)}
             notify={notify}
@@ -488,6 +640,7 @@ export default function App() {
 
         {authUser && (profile?.role === 'owner' || profile?.role === 'barber' || impersonatedTenantId) && (
           <OwnerDashboardShell
+            authUser={authUser}
             profile={profile}
             tenant={activeTenant}
             services={services.filter((s) => s.tenant_id === activeTenantId)}
@@ -497,6 +650,8 @@ export default function App() {
             products={products.filter((p) => p.tenant_id === activeTenantId)}
             expenses={expenses.filter((e) => e.tenant_id === activeTenantId)}
             productSales={productSales.filter((s) => s.tenant_id === activeTenantId)}
+            cashSessions={cashSessions.filter((cs) => cs.tenant_id === activeTenantId)}
+            cashMovements={cashMovements.filter((cm) => cm.tenant_id === activeTenantId)}
             onCopyLink={() => activeTenant && copyBookingLink(activeTenant.slug)}
             onRefresh={() => loadPlatformData(authUser)}
             onLogout={handleLogout}
@@ -1079,6 +1234,7 @@ function DedicatedShopBookingPage({
               </div>
 
               {/* PASSO 2: PROFISSIONAL */}
+              {isModuleEnabled(shop, 'barbeiros') && (
               <div className="bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-5 sm:p-6">
                 <div className="flex items-center gap-2.5 mb-4">
                   <span className="w-6 h-6 rounded-lg bg-amber-500 text-zinc-950 font-black text-xs flex items-center justify-center">
@@ -1132,6 +1288,8 @@ function DedicatedShopBookingPage({
                   })}
                 </div>
               </div>
+
+              )}
 
               {/* PASSO 3: DATA E HORÁRIO */}
               <div className="bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-5 sm:p-6">
@@ -1189,6 +1347,7 @@ function DedicatedShopBookingPage({
               </div>
 
               {/* PASSO 4: PRODUTOS EXTRAS (OPCIONAL) */}
+              {isModuleEnabled(shop, 'estoque') && (
               <div className="bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-5 sm:p-6">
                 <div className="flex items-center justify-between gap-2 mb-4">
                   <div className="flex items-center gap-2.5">
@@ -1212,6 +1371,8 @@ function DedicatedShopBookingPage({
                   onChangeQty={handleProductQtyChange}
                 />
               </div>
+
+              )}
 
               {/* PASSO 5: FORMA DE PAGAMENTO */}
               <div className="bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-5 sm:p-6">
@@ -1971,6 +2132,7 @@ function SuperAdminConsole({ tenants, onRefresh, onImpersonate, onCopyLink, onLo
   const [ownerPhone, setOwnerPhone] = useState('');
   const [ownerPassword, setOwnerPassword] = useState('');
   const [planId, setPlanId] = useState('pro');
+  const [newEnabledModules, setNewEnabledModules] = useState({ ...DEFAULT_ENABLED_MODULES });
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState('');
 
@@ -1982,6 +2144,7 @@ function SuperAdminConsole({ tenants, onRefresh, onImpersonate, onCopyLink, onLo
   const [editOwnerPhone, setEditOwnerPhone] = useState('');
   const [editPlanId, setEditPlanId] = useState('pro');
   const [editStatus, setEditStatus] = useState('active');
+  const [editEnabledModules, setEditEnabledModules] = useState({ ...DEFAULT_ENABLED_MODULES });
   const [savingTenantEdit, setSavingTenantEdit] = useState(false);
   const [editTenantError, setEditTenantError] = useState('');
 
@@ -1990,7 +2153,7 @@ function SuperAdminConsole({ tenants, onRefresh, onImpersonate, onCopyLink, onLo
     setFormError('');
     setCreating(true);
 
-    const { error } = await supabase.rpc('admin_create_barbershop', {
+    const { data: createdData, error } = await supabase.rpc('admin_create_barbershop', {
       p_shop_name: shopName,
       p_owner_name: ownerName,
       p_owner_email: ownerEmail,
@@ -1999,20 +2162,46 @@ function SuperAdminConsole({ tenants, onRefresh, onImpersonate, onCopyLink, onLo
       p_plan_id: planId,
     });
 
-    setCreating(false);
-
     if (error) {
+      setCreating(false);
       setFormError(error.message);
       return;
     }
 
+    // Salva as flags de módulos selecionadas no cadastro da nova barbearia
+    const normalizedModules = normalizeEnabledModules(newEnabledModules);
+    let createdTenantId =
+      typeof createdData === 'string'
+        ? createdData
+        : createdData?.tenant_id || createdData?.id || null;
+
+    if (!createdTenantId) {
+      const { data: recentTenant } = await supabase
+        .from('tenants')
+        .select('id')
+        .eq('owner_email', ownerEmail.trim())
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      createdTenantId = recentTenant?.id || null;
+    }
+
+    if (createdTenantId) {
+      await supabase
+        .from('tenants')
+        .update({ enabled_modules: normalizedModules })
+        .eq('id', createdTenantId);
+    }
+
+    setCreating(false);
     setShowNewModal(false);
     setShopName('');
     setOwnerName('');
     setOwnerEmail('');
     setOwnerPhone('');
     setOwnerPassword('');
-    notify('Barbearia cadastrada com link exclusivo!');
+    setNewEnabledModules({ ...DEFAULT_ENABLED_MODULES });
+    notify('Barbearia cadastrada com link exclusivo e módulos configurados!');
     onRefresh();
   };
 
@@ -2031,6 +2220,7 @@ function SuperAdminConsole({ tenants, onRefresh, onImpersonate, onCopyLink, onLo
     setEditOwnerPhone(tenant.owner_phone || '');
     setEditPlanId(tenant.plan_id || 'pro');
     setEditStatus(tenant.status || 'active');
+    setEditEnabledModules(normalizeEnabledModules(tenant.enabled_modules));
     setEditTenantError('');
   };
 
@@ -2062,6 +2252,7 @@ function SuperAdminConsole({ tenants, onRefresh, onImpersonate, onCopyLink, onLo
         owner_phone: editOwnerPhone.trim() || null,
         plan_id: editPlanId,
         status: editStatus,
+        enabled_modules: normalizeEnabledModules(editEnabledModules),
       })
       .eq('id', editingTenant.id);
 
@@ -2115,7 +2306,7 @@ function SuperAdminConsole({ tenants, onRefresh, onImpersonate, onCopyLink, onLo
                 <th className="py-3.5 px-5">Barbearia</th>
                 <th className="py-3.5 px-5">Proprietário</th>
                 <th className="py-3.5 px-5">Link Exclusivo</th>
-                <th className="py-3.5 px-5">Plano</th>
+                <th className="py-3.5 px-5">Plano & Módulos</th>
                 <th className="py-3.5 px-5 text-right">Ações Master</th>
               </tr>
             </thead>
@@ -2165,6 +2356,23 @@ function SuperAdminConsole({ tenants, onRefresh, onImpersonate, onCopyLink, onLo
                     <span className="px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-400 uppercase text-[11px] font-black">
                       {t.plan_id}
                     </span>
+                    <div className="flex flex-wrap gap-1 mt-2 max-w-[240px]">
+                      {TENANT_MODULES.map((m) => {
+                        const on = isModuleEnabled(t, m.key);
+                        return (
+                          <span
+                            key={m.key}
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                              on
+                                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                : 'bg-zinc-950 border-zinc-800 text-zinc-600 line-through'
+                            }`}
+                          >
+                            {m.shortLabel}
+                          </span>
+                        );
+                      })}
+                    </div>
                   </td>
                   <td className="py-4 px-5 text-right space-x-2 whitespace-nowrap">
                     <button
@@ -2197,7 +2405,7 @@ function SuperAdminConsole({ tenants, onRefresh, onImpersonate, onCopyLink, onLo
 
       {showNewModal && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm overflow-y-auto flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-3xl p-7 shadow-2xl my-8">
+          <div className="w-full max-w-xl bg-zinc-900 border border-zinc-800 rounded-3xl p-7 shadow-2xl my-8">
             <div className="flex items-center justify-between mb-6">
               <BrandLogo subtitle="Cadastrar Nova Unidade e Acesso" />
               <button
@@ -2283,6 +2491,11 @@ function SuperAdminConsole({ tenants, onRefresh, onImpersonate, onCopyLink, onLo
                 />
               </div>
 
+              <TenantModuleFlagsSelector
+                value={newEnabledModules}
+                onChange={setNewEnabledModules}
+              />
+
               {formError && (
                 <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 p-3 rounded-xl">
                   {formError}
@@ -2304,7 +2517,7 @@ function SuperAdminConsole({ tenants, onRefresh, onImpersonate, onCopyLink, onLo
 
       {editingTenant && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm overflow-y-auto flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-3xl p-7 shadow-2xl my-8">
+          <div className="w-full max-w-xl bg-zinc-900 border border-zinc-800 rounded-3xl p-7 shadow-2xl my-8">
             <div className="flex items-center justify-between mb-5">
               <div>
                 <h3 className="font-black text-base text-white">Editar Barbearia</h3>
@@ -2389,6 +2602,11 @@ function SuperAdminConsole({ tenants, onRefresh, onImpersonate, onCopyLink, onLo
                 </div>
               </div>
 
+              <TenantModuleFlagsSelector
+                value={editEnabledModules}
+                onChange={setEditEnabledModules}
+              />
+
               {editTenantError && (
                 <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 p-3 rounded-xl">
                   {editTenantError}
@@ -2416,6 +2634,7 @@ function SuperAdminConsole({ tenants, onRefresh, onImpersonate, onCopyLink, onLo
    4. PAINEL EXECUTIVO DO DONO DA BARBEARIA (E SUPER ADMIN)
    ============================================================================ */
 function OwnerDashboardShell({
+  authUser,
   profile,
   tenant,
   services,
@@ -2425,6 +2644,8 @@ function OwnerDashboardShell({
   products,
   expenses,
   productSales,
+  cashSessions = [],
+  cashMovements = [],
   onCopyLink,
   onRefresh,
   onLogout,
@@ -2504,6 +2725,95 @@ function OwnerDashboardShell({
   const [prodCost, setProdCost] = useState('');
   const [prodPrice, setProdPrice] = useState('');
   const [prodQty, setProdQty] = useState('');
+
+  // Papéis e Permissões
+  const isSuperAdmin = profile?.role === 'super_admin';
+  const isManager = profile?.role === 'owner' || isSuperAdmin;
+  const isBarber = profile?.role === 'barber' && !isSuperAdmin;
+
+  // Flags de Módulos habilitados para esta barbearia
+  const modServicos = isModuleEnabled(tenant, 'servicos');
+  const modBarbeiros = isModuleEnabled(tenant, 'barbeiros');
+  const modFluxoCaixa = isModuleEnabled(tenant, 'fluxo_caixa');
+  const modFinanceiro = isModuleEnabled(tenant, 'financeiro');
+  const modEstoque = isModuleEnabled(tenant, 'estoque');
+
+  const activeBarbers = barbers.filter((b) => b.active !== false);
+  const currentBarber =
+    barbers.find((b) => (authUser?.id && b.user_id === authUser.id) || (profile?.barber_id && b.id === profile.barber_id)) || null;
+
+  // Escopo de agendamentos (barbeiro vê só os seus; Dono e Super Admin veem todos)
+  const scopedAppointments = isBarber
+    ? appointments.filter((a) => currentBarber && a.barber_id === currentBarber.id)
+    : appointments;
+
+  // Gestão de Barbeiros: Comissões (Serviço + Produto), Edição & Contas Próprias
+  const [barberProductCommission, setBarberProductCommission] = useState('10');
+  const [barberEmail, setBarberEmail] = useState('');
+  const [barberPassword, setBarberPassword] = useState('');
+  const [createAccountOnAdd, setCreateAccountOnAdd] = useState(false);
+  const [barberAccountLoading, setBarberAccountLoading] = useState(false);
+
+  const [editingBarber, setEditingBarber] = useState(null);
+  const [editBarberName, setEditBarberName] = useState('');
+  const [editBarberRole, setEditBarberRole] = useState('');
+  const [editBarberCommission, setEditBarberCommission] = useState('50');
+  const [editBarberProdCommission, setEditBarberProdCommission] = useState('10');
+
+  const [accessModalBarber, setAccessModalBarber] = useState(null);
+  const [accessEmail, setAccessEmail] = useState('');
+  const [accessPassword, setAccessPassword] = useState('');
+
+  const [resetPwdBarber, setResetPwdBarber] = useState(null);
+  const [resetPwdValue, setResetPwdValue] = useState('');
+
+  // Fluxo de Caixa por Barbeiro e Sessão / Turno
+  const [selectedSessionId, setSelectedSessionId] = useState(null);
+  const [showOpenSessionModal, setShowOpenSessionModal] = useState(false);
+  const [openSessionBarberId, setOpenSessionBarberId] = useState('');
+  const [openSessionShift, setOpenSessionShift] = useState('manha');
+  const [openSessionFloat, setOpenSessionFloat] = useState('100');
+  const [cashActionLoading, setCashActionLoading] = useState(false);
+
+  // PDV de Lançamento na Sessão Aberta
+  const [cashEntryType, setCashEntryType] = useState('service'); // 'service' | 'product' | 'suprimento' | 'sangria'
+  const [cashPaymentMethod, setCashPaymentMethod] = useState('pix');
+  const [cashSelectedServiceId, setCashSelectedServiceId] = useState('');
+  const [cashSelectedProductId, setCashSelectedProductId] = useState('');
+  const [cashEntryQty, setCashEntryQty] = useState('1');
+  const [cashEntryUnitPrice, setCashEntryUnitPrice] = useState('');
+  const [cashEntryDesc, setCashEntryDesc] = useState('');
+  const [cashEntryClient, setCashEntryClient] = useState('');
+
+  // Modal de Fechamento com Conferência de Gaveta
+  const [closingSession, setClosingSession] = useState(null);
+  const [closingCountedCash, setClosingCountedCash] = useState('');
+  const [closingNotes, setClosingNotes] = useState('');
+
+  // Filtros do Histórico de Sessões
+  const [cashHistoryBarberFilter, setCashHistoryBarberFilter] = useState('all');
+  const [cashHistoryStatusFilter, setCashHistoryStatusFilter] = useState('all'); // 'all' | 'open' | 'closed'
+
+  // Garante que activeTab nunca fique preso em um módulo desativado
+  useEffect(() => {
+    const allowedTabs = isManager
+      ? [
+          'agenda',
+          ...(modFluxoCaixa ? ['caixa'] : []),
+          'clientes',
+          ...(modServicos ? ['servicos'] : []),
+          ...(modBarbeiros ? ['barbeiros'] : []),
+          ...(modFinanceiro ? ['financeiro'] : []),
+          ...(modEstoque ? ['estoque'] : []),
+        ]
+      : [
+          'agenda',
+          ...(modFluxoCaixa ? ['caixa'] : []),
+        ];
+    if (!allowedTabs.includes(activeTab)) {
+      setActiveTab(allowedTabs[0] || 'agenda');
+    }
+  }, [activeTab, isManager, modFluxoCaixa, modServicos, modBarbeiros, modFinanceiro, modEstoque]);
 
   if (!tenant) {
     return (
@@ -2821,6 +3131,49 @@ function OwnerDashboardShell({
       }
     }
 
+    // Se Fluxo de Caixa estiver ativo e o barbeiro tiver sessão aberta, lança automaticamente (sem duplicar)
+    if (nextStatus === 'completed' && modFluxoCaixa && apt.barber_id) {
+      const openSess = cashSessions.find(
+        (cs) => cs.barber_id === apt.barber_id && cs.status === 'open'
+      );
+      const alreadyPosted = cashMovements.some((m) => m.appointment_id === apt.id);
+      if (openSess && !alreadyPosted) {
+        const brb = barbers.find((b) => b.id === apt.barber_id);
+        const srv = services.find((s) => s.id === apt.service_id);
+        const amt = Number(apt.price_snapshot || 0);
+        const commPct = Number(brb?.commission_percent || 0);
+        const commAmt = Number(((amt * commPct) / 100).toFixed(2));
+        const normalizedPm = ['pix', 'credit_card', 'debit_card', 'cash'].includes(apt.payment_method)
+          ? apt.payment_method
+          : 'pix';
+
+        const { error: mvErr } = await supabase.from('cash_movements').insert({
+          tenant_id: tenant.id,
+          session_id: openSess.id,
+          barber_id: apt.barber_id,
+          entry_type: 'service',
+          payment_method: normalizedPm,
+          service_id: apt.service_id || null,
+          appointment_id: apt.id,
+          description: srv?.name ? `${srv.name} (Agenda)` : 'Atendimento Agenda',
+          quantity: 1,
+          unit_price: amt,
+          amount: amt,
+          commission_percent: commPct,
+          commission_amount: commAmt,
+          client_name: apt.client_name || null,
+          created_by: authUser?.id || null,
+        });
+
+        if (!mvErr) {
+          await supabase
+            .from('appointments')
+            .update({ cash_session_id: openSess.id })
+            .eq('id', apt.id);
+        }
+      }
+    }
+
     if (nextStatus === 'completed') {
       notify('Atendimento concluído e lançado no caixa!');
     } else if (nextStatus === 'no_show') {
@@ -2916,23 +3269,636 @@ function OwnerDashboardShell({
 
   const handleAddBarber = async (e) => {
     e.preventDefault();
-    if (!barberName) return;
-    await supabase.from('barbers').insert({
-      tenant_id: tenant.id,
-      name: barberName.trim(),
-      role_title: barberRole.trim() || 'Barbeiro',
-      commission_percent: Number(barberCommission) || 50,
-      active: true,
-    });
-    setBarberName('');
-    notify('Barbeiro adicionado à equipe!');
-    onRefresh();
+    if (!barberName.trim()) return;
+    setBarberAccountLoading(true);
+    try {
+      const srvComm = Math.min(100, Math.max(0, Number(barberCommission) || 0));
+      const prodComm = Math.min(100, Math.max(0, Number(barberProductCommission) || 0));
+
+      if (createAccountOnAdd) {
+        if (!barberEmail.trim() || barberPassword.length < 6) {
+          notify('Informe um e-mail válido e senha com no mínimo 6 caracteres.');
+          return;
+        }
+        const { data, error } = await supabase.rpc('manage_create_barber_account', {
+          p_tenant_id: tenant.id,
+          p_name: barberName.trim(),
+          p_email: barberEmail.trim().toLowerCase(),
+          p_password: barberPassword,
+          p_barber_id: null,
+        });
+        if (error) {
+          notify('Erro ao criar conta do barbeiro: ' + error.message);
+          return;
+        }
+        const createdId = data?.barber_id || data?.id || null;
+        if (createdId) {
+          await supabase
+            .from('barbers')
+            .update({
+              email: barberEmail.trim().toLowerCase(),
+              role_title: barberRole.trim() || 'Barbeiro',
+              commission_percent: srvComm,
+              product_commission_percent: prodComm,
+            })
+            .eq('id', createdId);
+        }
+        notify('Barbeiro cadastrado com comissões e login próprio!');
+      } else {
+        const { error } = await supabase.from('barbers').insert({
+          tenant_id: tenant.id,
+          name: barberName.trim(),
+          role_title: barberRole.trim() || 'Barbeiro',
+          commission_percent: srvComm,
+          product_commission_percent: prodComm,
+          active: true,
+        });
+        if (error) {
+          notify('Erro ao cadastrar barbeiro: ' + error.message);
+          return;
+        }
+        notify('Barbeiro adicionado à equipe!');
+      }
+
+      setBarberName('');
+      setBarberEmail('');
+      setBarberPassword('');
+      setCreateAccountOnAdd(false);
+      onRefresh();
+    } finally {
+      setBarberAccountLoading(false);
+    }
   };
 
-  const handleDeleteBarber = async (id) => {
-    await supabase.from('barbers').update({ active: false }).eq('id', id);
-    notify('Profissional removido.');
-    onRefresh();
+  const openEditBarberModal = (b) => {
+    setEditingBarber(b);
+    setEditBarberName(b.name || '');
+    setEditBarberRole(b.role_title || 'Barbeiro');
+    setEditBarberCommission(String(b.commission_percent ?? 50));
+    setEditBarberProdCommission(String(b.product_commission_percent ?? 10));
+  };
+
+  const handleSaveEditBarber = async (e) => {
+    e.preventDefault();
+    if (!editingBarber || !editBarberName.trim()) return;
+    setBarberAccountLoading(true);
+    try {
+      const { error } = await supabase
+        .from('barbers')
+        .update({
+          name: editBarberName.trim(),
+          role_title: editBarberRole.trim() || 'Barbeiro',
+          commission_percent: Math.min(100, Math.max(0, Number(editBarberCommission) || 0)),
+          product_commission_percent: Math.min(100, Math.max(0, Number(editBarberProdCommission) || 0)),
+        })
+        .eq('id', editingBarber.id);
+
+      if (error) {
+        notify('Erro ao atualizar barbeiro: ' + error.message);
+        return;
+      }
+      setEditingBarber(null);
+      notify('Dados e comissões do barbeiro atualizados!');
+      onRefresh();
+    } finally {
+      setBarberAccountLoading(false);
+    }
+  };
+
+  const handleLinkBarberAccount = async (e) => {
+    e.preventDefault();
+    if (!accessModalBarber) return;
+    if (!accessEmail.trim() || accessPassword.length < 6) {
+      notify('Informe um e-mail válido e senha com no mínimo 6 caracteres.');
+      return;
+    }
+    setBarberAccountLoading(true);
+    try {
+      const { error } = await supabase.rpc('manage_create_barber_account', {
+        p_tenant_id: tenant.id,
+        p_name: accessModalBarber.name,
+        p_email: accessEmail.trim().toLowerCase(),
+        p_password: accessPassword,
+        p_barber_id: accessModalBarber.id,
+      });
+      if (error) {
+        notify('Erro ao criar acesso: ' + error.message);
+        return;
+      }
+      await supabase
+        .from('barbers')
+        .update({ email: accessEmail.trim().toLowerCase() })
+        .eq('id', accessModalBarber.id);
+
+      setAccessModalBarber(null);
+      setAccessEmail('');
+      setAccessPassword('');
+      notify(`Acesso criado para ${accessModalBarber.name}!`);
+      onRefresh();
+    } finally {
+      setBarberAccountLoading(false);
+    }
+  };
+
+  const handleToggleBarberAccount = async (barber) => {
+    const nextActive = barber.active === false;
+    setBarberAccountLoading(true);
+    try {
+      if (barber.user_id) {
+        const { error } = await supabase.rpc('manage_toggle_barber_account', {
+          p_tenant_id: tenant.id,
+          p_barber_id: barber.id,
+          p_active: nextActive,
+        });
+        if (error) {
+          notify('Erro ao atualizar acesso: ' + error.message);
+          return;
+        }
+      } else {
+        await supabase.from('barbers').update({ active: nextActive }).eq('id', barber.id);
+      }
+      notify(nextActive ? `${barber.name} reativado!` : `${barber.name} bloqueado e desconectado.`);
+      onRefresh();
+    } finally {
+      setBarberAccountLoading(false);
+    }
+  };
+
+  const handleResetBarberPassword = async (e) => {
+    e.preventDefault();
+    if (!resetPwdBarber) return;
+    if (resetPwdValue.length < 6) {
+      notify('A nova senha deve ter no mínimo 6 caracteres.');
+      return;
+    }
+    setBarberAccountLoading(true);
+    try {
+      const { error } = await supabase.rpc('manage_reset_barber_password', {
+        p_tenant_id: tenant.id,
+        p_barber_id: resetPwdBarber.id,
+        p_new_password: resetPwdValue,
+      });
+      if (error) {
+        notify('Erro ao redefinir senha: ' + error.message);
+        return;
+      }
+      setResetPwdBarber(null);
+      setResetPwdValue('');
+      notify(`Senha de ${resetPwdBarber.name} atualizada com sucesso!`);
+    } finally {
+      setBarberAccountLoading(false);
+    }
+  };
+
+  // --- Fluxo de Caixa por Barbeiro e Sessão / Turno ---
+  const scopedCashSessions = isBarber
+    ? cashSessions.filter((cs) => currentBarber && cs.barber_id === currentBarber.id)
+    : cashSessions;
+
+  const openCashSessions = scopedCashSessions.filter((cs) => cs.status === 'open');
+
+  const computeSessionSummary = (session) => {
+    const movs = cashMovements.filter((m) => m.session_id === session.id);
+    const totalServices = movs
+      .filter((m) => m.entry_type === 'service')
+      .reduce((acc, m) => acc + Number(m.amount || 0), 0);
+    const totalProducts = movs
+      .filter((m) => m.entry_type === 'product')
+      .reduce((acc, m) => acc + Number(m.amount || 0), 0);
+    const totalSales = totalServices + totalProducts;
+
+    const salesMovs = movs.filter((m) => m.entry_type === 'service' || m.entry_type === 'product');
+    const totalPix = salesMovs
+      .filter((m) => m.payment_method === 'pix')
+      .reduce((acc, m) => acc + Number(m.amount || 0), 0);
+    const totalCard = salesMovs
+      .filter((m) => m.payment_method === 'credit_card' || m.payment_method === 'debit_card')
+      .reduce((acc, m) => acc + Number(m.amount || 0), 0);
+    const totalCash = salesMovs
+      .filter((m) => m.payment_method === 'cash')
+      .reduce((acc, m) => acc + Number(m.amount || 0), 0);
+
+    const totalSuprimentos = movs
+      .filter((m) => m.entry_type === 'suprimento')
+      .reduce((acc, m) => acc + Number(m.amount || 0), 0);
+    const totalSangrias = movs
+      .filter((m) => m.entry_type === 'sangria')
+      .reduce((acc, m) => acc + Number(m.amount || 0), 0);
+
+    const openingAmount = Number(session.opening_amount || 0);
+    const expectedCash = openingAmount + totalCash + totalSuprimentos - totalSangrias;
+
+    const barberCommissionTotal = movs.reduce((acc, m) => acc + Number(m.commission_amount || 0), 0);
+    const houseNet = totalSales - barberCommissionTotal;
+
+    return {
+      movements: movs,
+      openingAmount,
+      totalServices,
+      totalProducts,
+      totalSales,
+      totalPix,
+      totalCard,
+      totalCash,
+      totalSuprimentos,
+      totalSangrias,
+      expectedCash,
+      barberCommissionTotal,
+      houseNet,
+    };
+  };
+
+  const activeCashSession =
+    openCashSessions.find((s) => s.id === selectedSessionId) || openCashSessions[0] || null;
+  const activeCashSummary = activeCashSession ? computeSessionSummary(activeCashSession) : null;
+  const activeCashBarber = activeCashSession
+    ? barbers.find((b) => b.id === activeCashSession.barber_id) || null
+    : null;
+
+  const availableBarbersForOpen = activeBarbers.filter(
+    (b) => !cashSessions.some((cs) => cs.barber_id === b.id && cs.status === 'open')
+  );
+
+  const handleOpenCashSessionModal = () => {
+    if (isBarber) {
+      if (!currentBarber) {
+        notify('Sua conta ainda não está vinculada a um barbeiro ativo.');
+        return;
+      }
+      if (openCashSessions.length > 0) {
+        notify('Você já possui uma sessão de caixa aberta.');
+        return;
+      }
+      setOpenSessionBarberId(currentBarber.id);
+    } else {
+      if (availableBarbersForOpen.length === 0) {
+        notify('Todos os barbeiros ativos já estão com sessão aberta (ou não há barbeiros ativos).');
+        return;
+      }
+      setOpenSessionBarberId(availableBarbersForOpen[0].id);
+    }
+    const hour = new Date().getHours();
+    setOpenSessionShift(hour < 12 ? 'manha' : hour < 18 ? 'tarde' : 'noite');
+    setOpenSessionFloat('100');
+    setShowOpenSessionModal(true);
+  };
+
+  const handleCreateCashSession = async (e) => {
+    e.preventDefault();
+    const targetBarberId = isBarber ? currentBarber?.id : openSessionBarberId;
+    if (!targetBarberId) {
+      notify('Selecione o barbeiro para abrir a sessão.');
+      return;
+    }
+    setCashActionLoading(true);
+    try {
+      const openingVal = Math.max(0, Number(openSessionFloat) || 0);
+      const { data, error } = await supabase
+        .from('cash_sessions')
+        .insert({
+          tenant_id: tenant.id,
+          barber_id: targetBarberId,
+          shift_label: openSessionShift,
+          status: 'open',
+          opening_amount: openingVal,
+          expected_cash: openingVal,
+          opened_by: authUser?.id || null,
+        })
+        .select()
+        .single();
+
+      if (error) {
+        notify(
+          error.message?.includes('idx_cash_sessions_one_open_per_barber')
+            ? 'Este barbeiro já possui uma sessão aberta.'
+            : 'Erro ao abrir sessão: ' + error.message
+        );
+        return;
+      }
+
+      setShowOpenSessionModal(false);
+      if (data?.id) setSelectedSessionId(data.id);
+      notify('Sessão de caixa aberta com sucesso!');
+      onRefresh();
+    } finally {
+      setCashActionLoading(false);
+    }
+  };
+
+  const handleAddCashMovement = async (e) => {
+    e.preventDefault();
+    if (!activeCashSession || activeCashSession.status !== 'open') {
+      notify('Abra ou selecione uma sessão de caixa aberta primeiro.');
+      return;
+    }
+
+    const sessionBarber = barbers.find((b) => b.id === activeCashSession.barber_id);
+    const qty = Math.max(1, parseInt(cashEntryQty, 10) || 1);
+    const unitVal = Number(cashEntryUnitPrice) || 0;
+
+    if (cashEntryType === 'service') {
+      if (!cashSelectedServiceId && !cashEntryDesc.trim()) {
+        notify('Selecione um serviço ou informe a descrição.');
+        return;
+      }
+      if (unitVal <= 0) {
+        notify('Informe um valor válido para o serviço.');
+        return;
+      }
+    } else if (cashEntryType === 'product') {
+      const prod = products.find((p) => p.id === cashSelectedProductId);
+      if (!prod) {
+        notify('Selecione um produto do estoque.');
+        return;
+      }
+      if (Number(prod.stock_qty || 0) < qty) {
+        notify(`Estoque insuficiente! Saldo atual de ${prod.name}: ${prod.stock_qty} un.`);
+        return;
+      }
+      if (unitVal <= 0) {
+        notify('Informe o preço unitário válido.');
+        return;
+      }
+    } else {
+      if (unitVal <= 0) {
+        notify('Informe o valor da movimentação.');
+        return;
+      }
+    }
+
+    setCashActionLoading(true);
+    try {
+      const srv = cashEntryType === 'service' ? services.find((s) => s.id === cashSelectedServiceId) : null;
+      const prod = cashEntryType === 'product' ? products.find((p) => p.id === cashSelectedProductId) : null;
+      const finalQty = cashEntryType === 'product' ? qty : 1;
+      const totalAmount = Number((unitVal * finalQty).toFixed(2));
+
+      let commPct = 0;
+      if (cashEntryType === 'service') {
+        commPct = Number(sessionBarber?.commission_percent || 0);
+      } else if (cashEntryType === 'product') {
+        commPct = Number(sessionBarber?.product_commission_percent ?? 0);
+      }
+      const commAmount = Number(((totalAmount * commPct) / 100).toFixed(2));
+
+      const description =
+        cashEntryType === 'service'
+          ? cashEntryDesc.trim() || srv?.name || 'Serviço Avulso'
+          : cashEntryType === 'product'
+            ? prod?.name || 'Produto'
+            : cashEntryDesc.trim() || (cashEntryType === 'suprimento' ? 'Suprimento de troco' : 'Sangria / Retirada');
+
+      const finalPayment =
+        cashEntryType === 'suprimento' || cashEntryType === 'sangria' ? 'cash' : cashPaymentMethod;
+
+      const { error } = await supabase.from('cash_movements').insert({
+        tenant_id: tenant.id,
+        session_id: activeCashSession.id,
+        barber_id: activeCashSession.barber_id,
+        entry_type: cashEntryType,
+        payment_method: finalPayment,
+        service_id: srv?.id || null,
+        product_id: prod?.id || null,
+        description,
+        quantity: finalQty,
+        unit_price: unitVal,
+        amount: totalAmount,
+        commission_percent: commPct,
+        commission_amount: commAmount,
+        client_name: cashEntryClient.trim() || null,
+        created_by: authUser?.id || null,
+      });
+
+      if (error) {
+        notify('Erro ao registrar lançamento: ' + error.message);
+        return;
+      }
+
+      // Se for produto do estoque: baixa estoque e lança em product_sales
+      if (cashEntryType === 'product' && prod) {
+        await Promise.all([
+          supabase
+            .from('products')
+            .update({ stock_qty: Math.max(0, Number(prod.stock_qty || 0) - finalQty) })
+            .eq('id', prod.id),
+          supabase.from('product_sales').insert({
+            tenant_id: tenant.id,
+            product_id: prod.id,
+            product_name: prod.name,
+            quantity: finalQty,
+            unit_price: unitVal,
+            total_amount: totalAmount,
+            sold_at: todayStr,
+            cash_session_id: activeCashSession.id,
+            barber_id: activeCashSession.barber_id,
+            payment_method: finalPayment,
+          }),
+        ]);
+      }
+
+      setCashSelectedServiceId('');
+      setCashSelectedProductId('');
+      setCashEntryQty('1');
+      setCashEntryUnitPrice('');
+      setCashEntryDesc('');
+      setCashEntryClient('');
+      notify(
+        cashEntryType === 'product'
+          ? `Venda registrada e estoque atualizado (+R$ ${totalAmount.toFixed(2)})!`
+          : `Lançamento registrado na sessão!`
+      );
+      onRefresh();
+    } finally {
+      setCashActionLoading(false);
+    }
+  };
+
+  const handleDeleteCashMovement = async (mov) => {
+    if (!window.confirm(`Estornar "${mov.description}" (R$ ${Number(mov.amount || 0).toFixed(2)})?`)) return;
+    setCashActionLoading(true);
+    try {
+      const { error } = await supabase.from('cash_movements').delete().eq('id', mov.id);
+      if (error) {
+        notify('Erro ao estornar lançamento: ' + error.message);
+        return;
+      }
+
+      if (mov.entry_type === 'product' && mov.product_id) {
+        const prod = products.find((p) => p.id === mov.product_id);
+        if (prod) {
+          await supabase
+            .from('products')
+            .update({ stock_qty: Number(prod.stock_qty || 0) + Number(mov.quantity || 1) })
+            .eq('id', prod.id);
+        }
+        await supabase
+          .from('product_sales')
+          .delete()
+          .eq('tenant_id', tenant.id)
+          .eq('cash_session_id', mov.session_id)
+          .eq('product_id', mov.product_id)
+          .eq('quantity', mov.quantity);
+      }
+
+      notify(
+        mov.entry_type === 'product'
+          ? 'Lançamento estornado e item devolvido ao estoque!'
+          : 'Lançamento estornado com sucesso!'
+      );
+      onRefresh();
+    } finally {
+      setCashActionLoading(false);
+    }
+  };
+
+  const handleOpenCloseSessionModal = (session) => {
+    const summary = computeSessionSummary(session);
+    setClosingSession(session);
+    setClosingCountedCash(summary.expectedCash.toFixed(2));
+    setClosingNotes(session.notes || '');
+  };
+
+  const handleConfirmCloseSession = async (e) => {
+    e.preventDefault();
+    if (!closingSession) return;
+    setCashActionLoading(true);
+    try {
+      const summary = computeSessionSummary(closingSession);
+      const counted = Math.max(0, Number(closingCountedCash) || 0);
+      const diff = Number((counted - summary.expectedCash).toFixed(2));
+
+      const { error } = await supabase
+        .from('cash_sessions')
+        .update({
+          status: 'closed',
+          closed_at: new Date().toISOString(),
+          closed_by: authUser?.id || null,
+          expected_cash: Number(summary.expectedCash.toFixed(2)),
+          counted_cash: counted,
+          cash_difference: diff,
+          total_services: Number(summary.totalServices.toFixed(2)),
+          total_products: Number(summary.totalProducts.toFixed(2)),
+          total_pix: Number(summary.totalPix.toFixed(2)),
+          total_card: Number(summary.totalCard.toFixed(2)),
+          total_cash: Number(summary.totalCash.toFixed(2)),
+          total_suprimentos: Number(summary.totalSuprimentos.toFixed(2)),
+          total_sangrias: Number(summary.totalSangrias.toFixed(2)),
+          barber_commission_total: Number(summary.barberCommissionTotal.toFixed(2)),
+          notes: closingNotes.trim() || null,
+        })
+        .eq('id', closingSession.id);
+
+      if (error) {
+        notify('Erro ao fechar sessão: ' + error.message);
+        return;
+      }
+
+      setClosingSession(null);
+      setClosingCountedCash('');
+      setClosingNotes('');
+      notify('Sessão de caixa fechada e conferida com sucesso!');
+      onRefresh();
+    } finally {
+      setCashActionLoading(false);
+    }
+  };
+
+  const handleReopenCashSession = async (session) => {
+    if (!isManager) return;
+    const hasOpen = cashSessions.some(
+      (cs) => cs.barber_id === session.barber_id && cs.status === 'open' && cs.id !== session.id
+    );
+    if (hasOpen) {
+      notify('Este barbeiro já possui outra sessão aberta no momento.');
+      return;
+    }
+    setCashActionLoading(true);
+    try {
+      const { error } = await supabase
+        .from('cash_sessions')
+        .update({
+          status: 'open',
+          closed_at: null,
+          closed_by: null,
+        })
+        .eq('id', session.id);
+
+      if (error) {
+        notify('Erro ao reabrir sessão: ' + error.message);
+        return;
+      }
+      setSelectedSessionId(session.id);
+      notify('Sessão reaberta para novos lançamentos!');
+      onRefresh();
+    } finally {
+      setCashActionLoading(false);
+    }
+  };
+
+  const handleExportSessionPdf = (session) => {
+    const summary = computeSessionSummary(session);
+    const brb = barbers.find((b) => b.id === session.barber_id);
+    const fmtBRL = (v) => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+    const fmtDT = (iso) => (iso ? new Date(iso).toLocaleString('pt-BR') : 'Em aberto');
+    const counted = session.status === 'closed' ? Number(session.counted_cash ?? summary.expectedCash) : summary.expectedCash;
+    const diff = session.status === 'closed' ? Number(session.cash_difference ?? 0) : 0;
+
+    const rowsHtml = summary.movements
+      .map(
+        (m) => `
+        <tr>
+          <td>${new Date(m.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</td>
+          <td>${m.entry_type === 'service' ? 'Serviço' : m.entry_type === 'product' ? 'Produto' : m.entry_type === 'suprimento' ? 'Suprimento' : 'Sangria'}</td>
+          <td><strong>${m.description}</strong>${m.client_name ? ` — ${m.client_name}` : ''}</td>
+          <td>${getCashPaymentLabel(m.payment_method)}</td>
+          <td style="text-align:right">${m.quantity}</td>
+          <td style="text-align:right"><strong>${m.entry_type === 'sangria' ? '-' : ''}${fmtBRL(m.amount)}</strong></td>
+          <td style="text-align:right">${fmtBRL(m.commission_amount)}</td>
+        </tr>`
+      )
+      .join('');
+
+    const html = `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8" />
+      <title>Comprovante de Caixa — ${tenant.name}</title>
+      <style>
+        body { font-family: Arial, sans-serif; padding: 24px; color: #111; }
+        h1 { margin: 0 0 4px; font-size: 20px; }
+        p.sub { margin: 0 0 16px; color: #555; font-size: 13px; }
+        .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 14px 0; }
+        .card { border: 1px solid #ddd; border-radius: 8px; padding: 10px; }
+        .card small { display: block; color: #666; font-size: 11px; }
+        .card strong { font-size: 15px; }
+        table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 14px; }
+        th, td { border: 1px solid #ddd; padding: 7px 8px; text-align: left; }
+        th { background: #f4f4f5; }
+      </style></head><body>
+      <h1>${tenant.name} — Fechamento de Sessão de Caixa</h1>
+      <p class="sub">Barbeiro: <strong>${brb?.name || '—'}</strong> • Turno: <strong>${getCashShiftLabel(session.shift_label)}</strong> • Status: <strong>${session.status === 'open' ? 'Aberta' : 'Fechada'}</strong><br/>Abertura: ${fmtDT(session.opened_at)} • Fechamento: ${fmtDT(session.closed_at)}</p>
+      <div class="grid">
+        <div class="card"><small>Fundo de Troco</small><strong>${fmtBRL(summary.openingAmount)}</strong></div>
+        <div class="card"><small>Serviços + Produtos</small><strong>${fmtBRL(summary.totalSales)}</strong></div>
+        <div class="card"><small>Pix / Cartão / Dinheiro</small><strong>${fmtBRL(summary.totalPix)} / ${fmtBRL(summary.totalCard)} / ${fmtBRL(summary.totalCash)}</strong></div>
+        <div class="card"><small>Suprimentos / Sangrias</small><strong>+${fmtBRL(summary.totalSuprimentos)} / -${fmtBRL(summary.totalSangrias)}</strong></div>
+        <div class="card"><small>Dinheiro Esperado Gaveta</small><strong>${fmtBRL(summary.expectedCash)}</strong></div>
+        <div class="card"><small>Dinheiro Contado</small><strong>${fmtBRL(counted)}</strong></div>
+        <div class="card"><small>Diferença</small><strong>${diff === 0 ? 'Batido (R$ 0,00)' : (diff > 0 ? '+' : '') + fmtBRL(diff)}</strong></div>
+        <div class="card"><small>Comissão Barbeiro</small><strong>${fmtBRL(summary.barberCommissionTotal)}</strong></div>
+      </div>
+      ${session.notes ? `<p><strong>Observações:</strong> ${session.notes}</p>` : ''}
+      <table>
+        <thead><tr><th>Hora</th><th>Tipo</th><th>Descrição</th><th>Pagamento</th><th>Qtd</th><th>Valor</th><th>Comissão</th></tr></thead>
+        <tbody>${rowsHtml || '<tr><td colspan="7" style="text-align:center">Sem lançamentos</td></tr>'}</tbody>
+      </table>
+      <script>window.onload = () => window.print();</script>
+      </body></html>`;
+
+    const win = window.open('', '_blank', 'width=1050,height=760');
+    if (win) {
+      win.document.write(html);
+      win.document.close();
+    } else {
+      notify('Libere pop-ups no navegador para imprimir/exportar o comprovante.');
+    }
   };
 
   const handleAddExpense = async (e) => {
@@ -3011,7 +3977,7 @@ function OwnerDashboardShell({
     onRefresh();
   };
 
-  const todayAppointments = appointments.filter(
+  const todayAppointments = scopedAppointments.filter(
     (a) => a.date === todayStr && a.status !== 'cancelled' && a.status !== 'no_show'
   );
   const monthCompletedApts = appointments.filter(
@@ -3652,7 +4618,7 @@ function OwnerDashboardShell({
   const [agendaYearNum, agendaMonthNum] = safeAgendaMonth.split('-').map(Number);
   const daysInAgendaMonth = new Date(agendaYearNum, agendaMonthNum, 0).getDate() || 30;
 
-  const monthAgendaApts = appointments.filter((a) => a.date?.startsWith(safeAgendaMonth));
+  const monthAgendaApts = scopedAppointments.filter((a) => a.date?.startsWith(safeAgendaMonth));
   const monthAgendaCompleted = monthAgendaApts.filter((a) => a.status === 'completed');
   const monthAgendaScheduled = monthAgendaApts.filter((a) => a.status === 'scheduled');
   const monthAgendaCancelled = monthAgendaApts.filter(
@@ -3753,12 +4719,17 @@ function OwnerDashboardShell({
       <header className="flex flex-wrap items-center justify-between gap-4 p-4 rounded-3xl bg-zinc-900/80 backdrop-blur border border-zinc-800">
         <BrandLogo
           title={tenant.name}
-          badge="GESTÃO"
-          subtitle={`Proprietário: ${profile?.full_name || tenant.owner_name}`}
+          badge={isBarber ? 'BARBEIRO' : 'GESTÃO'}
+          subtitle={
+            isBarber
+              ? `Profissional: ${currentBarber?.name || profile?.full_name || 'Barbeiro'}`
+              : `Proprietário: ${profile?.full_name || tenant.owner_name}`
+          }
           logoUrl={tenant.logo_url}
         />
 
         <div className="flex flex-wrap items-center gap-2">
+          {isManager && (
           <button
             onClick={() => {
               setBrandName(tenant.name || '');
@@ -3780,6 +4751,7 @@ function OwnerDashboardShell({
           >
             <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400" /> Configurar Loja
           </button>
+          )}
 
           <button
             onClick={onCopyLink}
@@ -3788,6 +4760,7 @@ function OwnerDashboardShell({
             <Copy className="w-3.5 h-3.5" /> Copiar Link Exclusivo
           </button>
 
+          {isManager && (
           <button
             onClick={() => { setWebhookUrl(tenant.whatsapp_webhook_url || ''); setShowWebhookConfig(!showWebhookConfig); }}
             className={`p-2 rounded-xl border transition ${
@@ -3799,6 +4772,7 @@ function OwnerDashboardShell({
           >
             <Webhook className="w-3.5 h-3.5" />
           </button>
+          )}
 
           <a
             href={`/b/${tenant.slug}`}
@@ -3842,54 +4816,84 @@ function OwnerDashboardShell({
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 my-5">
         <div className="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800/90">
           <div className="flex items-center justify-between text-zinc-400 text-xs">
-            <span>Agenda Hoje</span>
+            <span>{isBarber ? 'Minha Agenda Hoje' : 'Agenda Hoje'}</span>
             <Calendar className="w-4 h-4 text-amber-400" />
           </div>
           <p className="text-2xl font-black text-white mt-1.5">{todayAppointments.length}</p>
           <p className="text-[11px] text-zinc-500 mt-0.5">clientes marcados hoje</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800/90">
-          <div className="flex items-center justify-between text-zinc-400 text-xs">
-            <span>Base de Clientes</span>
-            <MessageCircle className="w-4 h-4 text-emerald-400" />
+        {modFluxoCaixa && (
+          <div className="p-4 rounded-2xl bg-zinc-900/70 border border-amber-500/25">
+            <div className="flex items-center justify-between text-amber-400 text-xs font-semibold">
+              <span>{isBarber ? 'Meu Caixa' : 'Sessões Abertas'}</span>
+              <Wallet className="w-4 h-4" />
+            </div>
+            <p className="text-2xl font-black text-white mt-1.5">
+              {openCashSessions.length}
+            </p>
+            <p className="text-[11px] text-zinc-500 mt-0.5">
+              {openCashSessions.length > 0 ? 'turno(s) operando agora' : 'nenhum caixa aberto'}
+            </p>
           </div>
-          <p className="text-2xl font-black text-white mt-1.5">{clients.length}</p>
-          <p className="text-[11px] text-zinc-500 mt-0.5">contatos salvos para promoções</p>
-        </div>
+        )}
 
-        <div className="p-4 rounded-2xl bg-zinc-900/70 border border-emerald-500/25">
-          <div className="flex items-center justify-between text-emerald-400 text-xs font-semibold">
-            <span>Lucro Líquido ({selectedMonth})</span>
-            <TrendingUp className="w-4 h-4" />
+        {isManager && (
+          <div className="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800/90">
+            <div className="flex items-center justify-between text-zinc-400 text-xs">
+              <span>Base de Clientes</span>
+              <MessageCircle className="w-4 h-4 text-emerald-400" />
+            </div>
+            <p className="text-2xl font-black text-white mt-1.5">{clients.length}</p>
+            <p className="text-[11px] text-zinc-500 mt-0.5">contatos salvos para promoções</p>
           </div>
-          <p className={`text-2xl font-black mt-1.5 ${netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-            R$ {netProfit.toFixed(0)}
-          </p>
-          <p className="text-[11px] text-zinc-500 mt-0.5">livre após comissões e custos</p>
-        </div>
+        )}
 
-        <div className="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800/90">
-          <div className="flex items-center justify-between text-zinc-400 text-xs">
-            <span>Estoque Ativo</span>
-            <Package className="w-4 h-4 text-amber-400" />
+        {isManager && modFinanceiro && (
+          <div className="p-4 rounded-2xl bg-zinc-900/70 border border-emerald-500/25">
+            <div className="flex items-center justify-between text-emerald-400 text-xs font-semibold">
+              <span>Lucro Líquido ({selectedMonth})</span>
+              <TrendingUp className="w-4 h-4" />
+            </div>
+            <p className={`text-2xl font-black mt-1.5 ${netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+              R$ {netProfit.toFixed(0)}
+            </p>
+            <p className="text-[11px] text-zinc-500 mt-0.5">livre após comissões e custos</p>
           </div>
-          <p className="text-2xl font-black text-white mt-1.5">{totalStockItems} un.</p>
-          <p className="text-[11px] text-zinc-500 mt-0.5">
-            {lowStockCount > 0 ? `${lowStockCount} produto(s) acabando` : 'níveis abastecidos'}
-          </p>
-        </div>
+        )}
+
+        {isManager && modEstoque && !modFluxoCaixa && (
+          <div className="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800/90">
+            <div className="flex items-center justify-between text-zinc-400 text-xs">
+              <span>Estoque Ativo</span>
+              <Package className="w-4 h-4 text-amber-400" />
+            </div>
+            <p className="text-2xl font-black text-white mt-1.5">{totalStockItems} un.</p>
+            <p className="text-[11px] text-zinc-500 mt-0.5">
+              {lowStockCount > 0 ? `${lowStockCount} produto(s) acabando` : 'níveis abastecidos'}
+            </p>
+          </div>
+        )}
       </div>
 
       <nav className="flex flex-wrap gap-2 mb-6">
-        {[
-          { id: 'agenda', label: `Agenda (${appointments.length})`, icon: Calendar },
-          { id: 'clientes', label: `Clientes & Promoções (${clients.length})`, icon: Megaphone },
-          { id: 'servicos', label: `Serviços (${services.length})`, icon: Scissors },
-          { id: 'barbeiros', label: `Barbeiros (${barbers.length})`, icon: Users },
-          { id: 'financeiro', label: 'Financeiro Mensal', icon: BarChart3 },
-          { id: 'estoque', label: `Estoque (${products.length})`, icon: Package },
-        ].map((tab) => {
+        {(isManager
+          ? [
+              { id: 'agenda', label: `Agenda (${scopedAppointments.length})`, icon: Calendar },
+              ...(modFluxoCaixa
+                ? [{ id: 'caixa', label: `Fluxo de Caixa${openCashSessions.length ? ` (${openCashSessions.length})` : ''}`, icon: Wallet }]
+                : []),
+              { id: 'clientes', label: `Clientes & Promoções (${clients.length})`, icon: Megaphone },
+              ...(modServicos ? [{ id: 'servicos', label: `Serviços (${services.length})`, icon: Scissors }] : []),
+              ...(modBarbeiros ? [{ id: 'barbeiros', label: `Barbeiros (${barbers.length})`, icon: Users }] : []),
+              ...(modFinanceiro ? [{ id: 'financeiro', label: 'Financeiro Mensal', icon: BarChart3 }] : []),
+              ...(modEstoque ? [{ id: 'estoque', label: `Estoque (${products.length})`, icon: Package }] : []),
+            ]
+          : [
+              { id: 'agenda', label: `Minha Agenda (${scopedAppointments.length})`, icon: Calendar },
+              ...(modFluxoCaixa ? [{ id: 'caixa', label: 'Meu Caixa / Turno', icon: Wallet }] : []),
+            ]
+        ).map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
           return (
@@ -3913,7 +4917,7 @@ function OwnerDashboardShell({
       {activeTab === 'agenda' && (
         <div className="space-y-6">
           <AgendaCalendarReport
-            appointments={appointments}
+            appointments={scopedAppointments}
             services={services}
             barbers={barbers}
             barbershopName={tenant?.name || 'Minha Barbearia'}
@@ -4416,8 +5420,600 @@ function OwnerDashboardShell({
         </div>
       )}
 
+      {/* ABA FLUXO DE CAIXA POR BARBEIRO E SESSÃO / TURNO */}
+      {activeTab === 'caixa' && modFluxoCaixa && (
+        <div className="space-y-6">
+          {/* Cabeçalho & Sessões Abertas */}
+          <div className="bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-black text-base text-white flex items-center gap-2">
+                  <Wallet className="w-4 h-4 text-amber-400" />
+                  {isManager ? 'Fluxo de Caixa por Barbeiro & Turno' : `Meu Caixa & Turno — ${currentBarber?.name || 'Barbeiro'}`}
+                </h2>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  Cada barbeiro abre sua sessão com fundo de troco, lança serviços/produtos do estoque e fecha com conferência de gaveta
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleOpenCashSessionModal}
+                disabled={cashActionLoading}
+                className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-zinc-950 text-xs font-black inline-flex items-center gap-1.5 transition shadow-lg shadow-amber-500/20"
+              >
+                <Plus className="w-4 h-4" /> Abrir Nova Sessão
+              </button>
+            </div>
+
+            {openCashSessions.length === 0 ? (
+              <div className="p-8 rounded-2xl bg-zinc-950/80 border border-dashed border-zinc-800 text-center space-y-2">
+                <Wallet className="w-8 h-8 text-zinc-600 mx-auto" />
+                <p className="text-sm font-bold text-zinc-300">Nenhuma sessão de caixa aberta no momento</p>
+                <p className="text-xs text-zinc-500">
+                  Clique em <strong>Abrir Nova Sessão</strong> para iniciar o turno de um barbeiro e liberar o PDV.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {openCashSessions.map((sess) => {
+                  const brb = barbers.find((b) => b.id === sess.barber_id);
+                  const sum = computeSessionSummary(sess);
+                  const selected = activeCashSession?.id === sess.id;
+                  return (
+                    <div
+                      key={sess.id}
+                      onClick={() => setSelectedSessionId(sess.id)}
+                      className={`cursor-pointer p-4 rounded-2xl border transition space-y-3 ${
+                        selected
+                          ? 'bg-amber-500/10 border-amber-500 shadow-lg shadow-amber-500/10'
+                          : 'bg-zinc-950/90 border-zinc-800 hover:border-zinc-700'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                            <p className="font-black text-sm text-white">{brb?.name || 'Barbeiro'}</p>
+                          </div>
+                          <p className="text-[11px] text-zinc-400 mt-0.5">
+                            Turno: <strong className="text-amber-400">{getCashShiftLabel(sess.shift_label)}</strong> •{' '}
+                            {new Date(sess.opened_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                          </p>
+                        </div>
+                        <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400 text-[10px] font-black uppercase">
+                          Aberta
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 text-[11px]">
+                        <div className="p-2 rounded-xl bg-zinc-900/90 border border-zinc-800/80">
+                          <span className="text-zinc-500 block">Faturado</span>
+                          <strong className="text-white text-xs">R$ {sum.totalSales.toFixed(2)}</strong>
+                        </div>
+                        <div className="p-2 rounded-xl bg-zinc-900/90 border border-zinc-800/80">
+                          <span className="text-zinc-500 block">Gaveta Esperada</span>
+                          <strong className="text-amber-400 text-xs">R$ {sum.expectedCash.toFixed(2)}</strong>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <span className="text-[11px] text-zinc-500">
+                          {sum.movements.length} lançamento(s)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            handleOpenCloseSessionModal(sess);
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 hover:bg-rose-500/25 text-[11px] font-black transition"
+                        >
+                          Fechar Sessão
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Painel Operacional da Sessão Selecionada (KPIs + PDV + Extrato) */}
+          {activeCashSession && activeCashSummary && (
+            <div className="space-y-6">
+              <div className="bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-6 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-black text-base text-white flex items-center gap-2">
+                      <Calculator className="w-4 h-4 text-amber-400" />
+                      Operando Sessão: {activeCashBarber?.name || 'Barbeiro'} — Turno {getCashShiftLabel(activeCashSession.shift_label)}
+                    </h3>
+                    <p className="text-xs text-zinc-400 mt-0.5">
+                      Comissões configuradas: <strong className="text-amber-400">{Number(activeCashBarber?.commission_percent || 0)}% Serviços</strong> •{' '}
+                      <strong className="text-sky-400">{Number(activeCashBarber?.product_commission_percent ?? 0)}% Produtos</strong>
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleExportSessionPdf(activeCashSession)}
+                      className="px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-800 hover:border-amber-500/50 text-xs font-bold text-zinc-200 inline-flex items-center gap-1.5 transition"
+                    >
+                      <Printer className="w-3.5 h-3.5 text-amber-400" /> Comprovante PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenCloseSessionModal(activeCashSession)}
+                      className="px-4 py-2 rounded-xl bg-rose-500 hover:bg-rose-400 text-zinc-950 text-xs font-black inline-flex items-center gap-1.5 transition"
+                    >
+                      <Lock className="w-3.5 h-3.5" /> Conferir & Fechar Caixa
+                    </button>
+                  </div>
+                </div>
+
+                {/* 6 KPIs da Sessão */}
+                <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
+                  <div className="p-3.5 rounded-2xl bg-zinc-950/90 border border-emerald-500/30">
+                    <p className="text-[11px] text-zinc-400">Faturado Sessão</p>
+                    <p className="text-lg font-black text-emerald-400 mt-0.5">
+                      R$ {activeCashSummary.totalSales.toFixed(2)}
+                    </p>
+                    <p className="text-[10px] text-zinc-500">
+                      Serv. R$ {activeCashSummary.totalServices.toFixed(0)} • Prod. R$ {activeCashSummary.totalProducts.toFixed(0)}
+                    </p>
+                  </div>
+
+                  <div className="p-3.5 rounded-2xl bg-zinc-950/90 border border-zinc-800">
+                    <p className="text-[11px] text-emerald-400 flex items-center gap-1"><QrCode className="w-3 h-3" /> Pix</p>
+                    <p className="text-lg font-black text-white mt-0.5">R$ {activeCashSummary.totalPix.toFixed(2)}</p>
+                    <p className="text-[10px] text-zinc-500">entradas instantâneas</p>
+                  </div>
+
+                  <div className="p-3.5 rounded-2xl bg-zinc-950/90 border border-zinc-800">
+                    <p className="text-[11px] text-sky-400 flex items-center gap-1"><CreditCard className="w-3 h-3" /> Cartão</p>
+                    <p className="text-lg font-black text-white mt-0.5">R$ {activeCashSummary.totalCard.toFixed(2)}</p>
+                    <p className="text-[10px] text-zinc-500">crédito e débito</p>
+                  </div>
+
+                  <div className="p-3.5 rounded-2xl bg-zinc-950/90 border border-amber-500/30">
+                    <p className="text-[11px] text-amber-400 flex items-center gap-1"><Banknote className="w-3 h-3" /> Gaveta Esperada</p>
+                    <p className="text-lg font-black text-amber-300 mt-0.5">R$ {activeCashSummary.expectedCash.toFixed(2)}</p>
+                    <p className="text-[10px] text-zinc-500">
+                      Troco R$ {activeCashSummary.openingAmount.toFixed(0)} + Din. R$ {activeCashSummary.totalCash.toFixed(0)}
+                    </p>
+                  </div>
+
+                  <div className="p-3.5 rounded-2xl bg-zinc-950/90 border border-zinc-800">
+                    <p className="text-[11px] text-amber-400">Comissão Barbeiro</p>
+                    <p className="text-lg font-black text-white mt-0.5">
+                      R$ {activeCashSummary.barberCommissionTotal.toFixed(2)}
+                    </p>
+                    <p className="text-[10px] text-zinc-500">acumulado no turno</p>
+                  </div>
+
+                  <div className="p-3.5 rounded-2xl bg-zinc-950/90 border border-zinc-800">
+                    <p className="text-[11px] text-zinc-400">
+                      {isManager ? 'Líquido Barbearia' : 'Fundo de Troco'}
+                    </p>
+                    <p className="text-lg font-black text-white mt-0.5">
+                      R$ {(isManager ? activeCashSummary.houseNet : activeCashSummary.openingAmount).toFixed(2)}
+                    </p>
+                    <p className="text-[10px] text-zinc-500">
+                      {isManager ? 'após comissões' : `Sup +${activeCashSummary.totalSuprimentos.toFixed(0)} / San -${activeCashSummary.totalSangrias.toFixed(0)}`}
+                    </p>
+                  </div>
+                </div>
+
+                {/* PDV Rápido da Sessão (Serviços, Produtos do Estoque, Suprimento, Sangria) */}
+                <form onSubmit={handleAddCashMovement} className="p-5 rounded-2xl bg-zinc-950/90 border border-zinc-800 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-black uppercase tracking-wider text-zinc-300">
+                      Lançar na Sessão (PDV)
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        ...(modServicos ? [{ id: 'service', label: 'Serviço', icon: Scissors }] : []),
+                        ...(modEstoque ? [{ id: 'product', label: 'Produto Estoque', icon: ShoppingBag }] : []),
+                        { id: 'suprimento', label: 'Suprimento (+)', icon: ArrowUpCircle },
+                        { id: 'sangria', label: 'Sangria (-)', icon: ArrowDownCircle },
+                      ].map((opt) => {
+                        const Icon = opt.icon;
+                        const active = cashEntryType === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              setCashEntryType(opt.id);
+                              setCashSelectedServiceId('');
+                              setCashSelectedProductId('');
+                              setCashEntryUnitPrice('');
+                              setCashEntryDesc('');
+                              setCashEntryQty('1');
+                            }}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-black inline-flex items-center gap-1.5 transition ${
+                              active
+                                ? opt.id === 'sangria'
+                                  ? 'bg-rose-500 text-zinc-950'
+                                  : opt.id === 'suprimento'
+                                    ? 'bg-emerald-500 text-zinc-950'
+                                    : 'bg-amber-500 text-zinc-950'
+                                : 'bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-white'
+                            }`}
+                          >
+                            <Icon className="w-3.5 h-3.5" /> {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                    {cashEntryType === 'service' && (
+                      <select
+                        value={cashSelectedServiceId}
+                        onChange={(e) => {
+                          const id = e.target.value;
+                          setCashSelectedServiceId(id);
+                          const found = services.find((s) => s.id === id);
+                          if (found) {
+                            setCashEntryUnitPrice(String(found.price || ''));
+                            setCashEntryDesc(found.name);
+                          }
+                        }}
+                        className="lg:col-span-2 px-3.5 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white"
+                      >
+                        <option value="">Selecione um serviço do catálogo...</option>
+                        {services.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name} — R$ {Number(s.price || 0).toFixed(2)}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {cashEntryType === 'product' && (
+                      <select
+                        value={cashSelectedProductId}
+                        onChange={(e) => {
+                          const id = e.target.value;
+                          setCashSelectedProductId(id);
+                          const found = products.find((p) => p.id === id);
+                          if (found) {
+                            setCashEntryUnitPrice(String(found.sale_price || ''));
+                            setCashEntryDesc(found.name);
+                          }
+                        }}
+                        className="lg:col-span-2 px-3.5 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white"
+                      >
+                        <option value="">Selecione um produto do estoque...</option>
+                        {products.map((p) => (
+                          <option key={p.id} value={p.id} disabled={Number(p.stock_qty || 0) <= 0}>
+                            {p.name} — R$ {Number(p.sale_price || 0).toFixed(2)} (Saldo: {p.stock_qty} un.)
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {(cashEntryType === 'suprimento' || cashEntryType === 'sangria') && (
+                      <input
+                        type="text"
+                        required
+                        placeholder={
+                          cashEntryType === 'suprimento'
+                            ? 'Motivo (ex: Reforço de troco)'
+                            : 'Motivo (ex: Vale barbeiro, café, cofre)'
+                        }
+                        value={cashEntryDesc}
+                        onChange={(e) => setCashEntryDesc(e.target.value)}
+                        className="lg:col-span-2 px-3.5 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white"
+                      />
+                    )}
+
+                    {cashEntryType === 'product' ? (
+                      <input
+                        type="number"
+                        min="1"
+                        required
+                        placeholder="Qtd"
+                        value={cashEntryQty}
+                        onChange={(e) => setCashEntryQty(e.target.value)}
+                        className="px-3.5 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white"
+                      />
+                    ) : (
+                      <input
+                        type="text"
+                        placeholder="Cliente (opcional)"
+                        value={cashEntryClient}
+                        onChange={(e) => setCashEntryClient(e.target.value)}
+                        className="px-3.5 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white"
+                      />
+                    )}
+
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      required
+                      placeholder={cashEntryType === 'product' ? 'Preço un. (R$)' : 'Valor (R$)'}
+                      value={cashEntryUnitPrice}
+                      onChange={(e) => setCashEntryUnitPrice(e.target.value)}
+                      className="px-3.5 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white"
+                    />
+
+                    {cashEntryType === 'service' || cashEntryType === 'product' ? (
+                      <select
+                        value={cashPaymentMethod}
+                        onChange={(e) => setCashPaymentMethod(e.target.value)}
+                        className="px-3.5 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs font-bold text-white"
+                      >
+                        {CASH_PAYMENT_OPTIONS.map((pm) => (
+                          <option key={pm.id} value={pm.id}>
+                            {pm.label}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <div className="px-3.5 py-2.5 rounded-xl bg-zinc-900/60 border border-zinc-800 text-xs font-bold text-amber-400 flex items-center">
+                        Espécie (Gaveta)
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <p className="text-[11px] text-zinc-400">
+                      {cashEntryType === 'service' && (
+                        <>
+                          Comissão estimada ({Number(activeCashBarber?.commission_percent || 0)}%):{' '}
+                          <strong className="text-amber-400">
+                            R$ {(((Number(cashEntryUnitPrice) || 0) * Number(activeCashBarber?.commission_percent || 0)) / 100).toFixed(2)}
+                          </strong>
+                        </>
+                      )}
+                      {cashEntryType === 'product' && (
+                        <>
+                          Total: <strong className="text-white">R$ {((Number(cashEntryUnitPrice) || 0) * Math.max(1, parseInt(cashEntryQty, 10) || 1)).toFixed(2)}</strong> • Comissão ({Number(activeCashBarber?.product_commission_percent ?? 0)}%):{' '}
+                          <strong className="text-sky-400">
+                            R$ {(((Number(cashEntryUnitPrice) || 0) * Math.max(1, parseInt(cashEntryQty, 10) || 1) * Number(activeCashBarber?.product_commission_percent ?? 0)) / 100).toFixed(2)}
+                          </strong>
+                        </>
+                      )}
+                      {cashEntryType === 'suprimento' && 'Soma diretamente ao dinheiro esperado na gaveta.'}
+                      {cashEntryType === 'sangria' && 'Subtrai diretamente do dinheiro esperado na gaveta.'}
+                    </p>
+                    <button
+                      type="submit"
+                      disabled={cashActionLoading}
+                      className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-zinc-950 font-black text-xs inline-flex items-center gap-1.5 transition"
+                    >
+                      <Plus className="w-4 h-4" /> {cashActionLoading ? 'Registrando...' : 'Registrar Lançamento'}
+                    </button>
+                  </div>
+                </form>
+
+                {/* Extrato da Sessão Aberta */}
+                <div>
+                  <h4 className="font-black text-xs uppercase tracking-wider text-zinc-400 mb-3">
+                    Extrato desta Sessão ({activeCashSummary.movements.length})
+                  </h4>
+                  {activeCashSummary.movements.length === 0 ? (
+                    <p className="text-xs text-zinc-500 py-6 text-center border border-dashed border-zinc-800 rounded-2xl">
+                      Nenhum lançamento registrado nesta sessão ainda.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {activeCashSummary.movements.map((mov) => (
+                        <div
+                          key={mov.id}
+                          className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-2xl bg-zinc-950/90 border border-zinc-800/90"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
+                                  mov.entry_type === 'service'
+                                    ? 'bg-amber-500/15 text-amber-400'
+                                    : mov.entry_type === 'product'
+                                      ? 'bg-sky-500/15 text-sky-400'
+                                      : mov.entry_type === 'suprimento'
+                                        ? 'bg-emerald-500/15 text-emerald-400'
+                                        : 'bg-rose-500/15 text-rose-400'
+                                }`}
+                              >
+                                {mov.entry_type === 'service'
+                                  ? 'Serviço'
+                                  : mov.entry_type === 'product'
+                                    ? `Produto (${mov.quantity}x)`
+                                    : mov.entry_type === 'suprimento'
+                                      ? 'Suprimento'
+                                      : 'Sangria'}
+                              </span>
+                              <span className="text-xs font-bold text-white">{mov.description}</span>
+                              {mov.client_name && (
+                                <span className="text-[11px] text-zinc-400">• {mov.client_name}</span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-zinc-500 mt-1">
+                              {new Date(mov.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })} •{' '}
+                              {getCashPaymentLabel(mov.payment_method)}
+                              {Number(mov.commission_amount || 0) > 0 && (
+                                <> • Comissão: <strong className="text-amber-400">R$ {Number(mov.commission_amount).toFixed(2)}</strong></>
+                              )}
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-3">
+                            <span
+                              className={`text-sm font-black ${
+                                mov.entry_type === 'sangria' ? 'text-rose-400' : 'text-emerald-400'
+                              }`}
+                            >
+                              {mov.entry_type === 'sangria' ? '-' : '+'} R$ {Number(mov.amount || 0).toFixed(2)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCashMovement(mov)}
+                              className="p-2 rounded-xl bg-zinc-900 text-rose-400 hover:bg-rose-500/20 transition"
+                              title="Estornar lançamento"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Histórico e Auditoria de Sessões (Dono/SuperAdmin veem todos; Barbeiro vê os seus) */}
+          <div className="bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-black text-sm text-white">Histórico & Conferência de Turnos</h3>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  Acompanhe fechamentos, sobras/faltas de gaveta e comissões por barbeiro
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {isManager && (
+                  <select
+                    value={cashHistoryBarberFilter}
+                    onChange={(e) => setCashHistoryBarberFilter(e.target.value)}
+                    className="px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-bold text-white"
+                  >
+                    <option value="all">Todos os Barbeiros</option>
+                    {barbers.map((b) => (
+                      <option key={b.id} value={b.id}>{b.name}</option>
+                    ))}
+                  </select>
+                )}
+                <select
+                  value={cashHistoryStatusFilter}
+                  onChange={(e) => setCashHistoryStatusFilter(e.target.value)}
+                  className="px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-bold text-white"
+                >
+                  <option value="all">Todos os Status</option>
+                  <option value="open">Abertas</option>
+                  <option value="closed">Fechadas</option>
+                </select>
+              </div>
+            </div>
+
+            {(() => {
+              const filteredHistory = scopedCashSessions.filter((cs) => {
+                if (isManager && cashHistoryBarberFilter !== 'all' && cs.barber_id !== cashHistoryBarberFilter) return false;
+                if (cashHistoryStatusFilter !== 'all' && cs.status !== cashHistoryStatusFilter) return false;
+                return true;
+              });
+
+              if (filteredHistory.length === 0) {
+                return (
+                  <p className="text-xs text-zinc-500 py-8 text-center border border-dashed border-zinc-800 rounded-2xl">
+                    Nenhuma sessão registrada para este filtro.
+                  </p>
+                );
+              }
+
+              return (
+                <div className="overflow-x-auto border border-zinc-800 rounded-2xl">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-zinc-950 border-b border-zinc-800 text-zinc-400 uppercase text-[10px]">
+                      <tr>
+                        <th className="py-3 px-4">Barbeiro / Turno</th>
+                        <th className="py-3 px-3">Status</th>
+                        <th className="py-3 px-3 text-right">Faturado</th>
+                        <th className="py-3 px-3 text-right">Comissão</th>
+                        <th className="py-3 px-3 text-right">Esperado / Contado</th>
+                        <th className="py-3 px-3 text-right">Diferença</th>
+                        <th className="py-3 px-4 text-right">Ações</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-zinc-800/80 bg-zinc-950/60">
+                      {filteredHistory.map((sess) => {
+                        const brb = barbers.find((b) => b.id === sess.barber_id);
+                        const sum = computeSessionSummary(sess);
+                        const diff = sess.status === 'closed' ? Number(sess.cash_difference || 0) : 0;
+                        return (
+                          <tr key={sess.id} className="hover:bg-zinc-900/50">
+                            <td className="py-3 px-4">
+                              <p className="font-bold text-white">{brb?.name || 'Barbeiro'}</p>
+                              <p className="text-[11px] text-zinc-500">
+                                {getCashShiftLabel(sess.shift_label)} • {new Date(sess.opened_at).toLocaleDateString('pt-BR')}
+                              </p>
+                            </td>
+                            <td className="py-3 px-3">
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
+                                  sess.status === 'open'
+                                    ? 'bg-emerald-500/15 text-emerald-400'
+                                    : 'bg-zinc-800 text-zinc-300'
+                                }`}
+                              >
+                                {sess.status === 'open' ? 'Aberta' : 'Fechada'}
+                              </span>
+                            </td>
+                            <td className="py-3 px-3 text-right font-bold text-white">
+                              R$ {sum.totalSales.toFixed(2)}
+                            </td>
+                            <td className="py-3 px-3 text-right font-bold text-amber-400">
+                              R$ {sum.barberCommissionTotal.toFixed(2)}
+                            </td>
+                            <td className="py-3 px-3 text-right text-zinc-300">
+                              R$ {sum.expectedCash.toFixed(2)}
+                              {sess.status === 'closed' && (
+                                <span className="block text-[10px] text-zinc-500">
+                                  Contado: R$ {Number(sess.counted_cash ?? 0).toFixed(2)}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3 px-3 text-right font-black">
+                              {sess.status === 'open' ? (
+                                <span className="text-zinc-500">—</span>
+                              ) : diff === 0 ? (
+                                <span className="text-emerald-400">Batido</span>
+                              ) : diff > 0 ? (
+                                <span className="text-sky-400">+R$ {diff.toFixed(2)}</span>
+                              ) : (
+                                <span className="text-rose-400">-R$ {Math.abs(diff).toFixed(2)}</span>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 text-right space-x-1.5 whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => handleExportSessionPdf(sess)}
+                                className="px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-200 hover:border-amber-500/50 text-[11px] font-bold inline-flex items-center gap-1"
+                              >
+                                <Printer className="w-3 h-3 text-amber-400" /> PDF
+                              </button>
+                              {isManager && sess.status === 'closed' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleReopenCashSession(sess)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-400 hover:bg-amber-500/25 text-[11px] font-bold inline-flex items-center gap-1"
+                                >
+                                  <RotateCcw className="w-3 h-3" /> Reabrir
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+
       {/* ABA CLIENTES & PROMOÇÕES */}
-      {activeTab === 'clientes' && (
+      {activeTab === 'clientes' && isManager && (
         <div className="space-y-6">
           <div className="bg-zinc-900/80 backdrop-blur border border-amber-500/30 rounded-3xl p-6">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -4624,7 +6220,7 @@ function OwnerDashboardShell({
       )}
 
       {/* ABA SERVIÇOS */}
-      {activeTab === 'servicos' && (
+      {activeTab === 'servicos' && isManager && modServicos && (
         <div className="bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-6">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
             <div>
@@ -4735,45 +6331,101 @@ function OwnerDashboardShell({
         </div>
       )}
 
-      {/* ABA BARBEIROS */}
-      {activeTab === 'barbeiros' && (
-        <div className="bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-6">
-          <h2 className="font-black text-base text-white mb-4 flex items-center gap-2">
-            <Users className="w-4 h-4 text-amber-400" /> Equipe de Profissionais & Comissões
-          </h2>
+      {/* ABA BARBEIROS — EQUIPE, COMISSÕES (SERVIÇO + PRODUTO) & CONTAS DE ACESSO */}
+      {activeTab === 'barbeiros' && isManager && modBarbeiros && (
+        <div className="bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-6 space-y-6">
+          <div>
+            <h2 className="font-black text-base text-white flex items-center gap-2">
+              <Users className="w-4 h-4 text-amber-400" /> Equipe de Profissionais, Comissões & Acessos
+            </h2>
+            <p className="text-xs text-zinc-400 mt-0.5">
+              Configure comissões de serviços e produtos ao cadastrar ou editar, além de criar e gerenciar o login próprio de cada barbeiro
+            </p>
+          </div>
 
-          <form onSubmit={handleAddBarber} className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 mb-6">
-            <input
-              type="text"
-              required
-              placeholder="Nome do barbeiro"
-              value={barberName}
-              onChange={(e) => setBarberName(e.target.value)}
-              className="px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
-            />
-            <input
-              type="text"
-              placeholder="Especialidade (ex: Barbeiro Sênior)"
-              value={barberRole}
-              onChange={(e) => setBarberRole(e.target.value)}
-              className="px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
-            />
-            <input
-              type="number"
-              min="0"
-              max="100"
-              required
-              placeholder="Comissão (%)"
-              value={barberCommission}
-              onChange={(e) => setBarberCommission(e.target.value)}
-              className="px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
-            />
-            <button
-              type="submit"
-              className="py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-black text-xs flex items-center justify-center gap-1 transition"
-            >
-              <Plus className="w-4 h-4" /> Cadastrar Barbeiro
-            </button>
+          <form onSubmit={handleAddBarber} className="p-4 rounded-2xl bg-zinc-950/70 border border-zinc-800 space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+              <input
+                type="text"
+                required
+                placeholder="Nome do barbeiro"
+                value={barberName}
+                onChange={(e) => setBarberName(e.target.value)}
+                className="px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+              />
+              <input
+                type="text"
+                placeholder="Especialidade (ex: Barbeiro Sênior)"
+                value={barberRole}
+                onChange={(e) => setBarberRole(e.target.value)}
+                className="px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+              />
+              <div className="relative">
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  required
+                  placeholder="Comissão Serviços (%)"
+                  value={barberCommission}
+                  onChange={(e) => setBarberCommission(e.target.value)}
+                  className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+                />
+                <span className="pointer-events-none absolute right-3 top-2.5 text-[10px] font-bold text-amber-400">% Serv.</span>
+              </div>
+              <div className="relative">
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  required
+                  placeholder="Comissão Produtos (%)"
+                  value={barberProductCommission}
+                  onChange={(e) => setBarberProductCommission(e.target.value)}
+                  className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+                />
+                <span className="pointer-events-none absolute right-3 top-2.5 text-[10px] font-bold text-sky-400">% Prod.</span>
+              </div>
+              <button
+                type="submit"
+                disabled={barberAccountLoading}
+                className="py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-zinc-950 font-black text-xs flex items-center justify-center gap-1 transition"
+              >
+                <Plus className="w-4 h-4" /> {barberAccountLoading ? 'Salvando...' : 'Cadastrar'}
+              </button>
+            </div>
+
+            <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={createAccountOnAdd}
+                onChange={(e) => setCreateAccountOnAdd(e.target.checked)}
+                className="accent-amber-500"
+              />
+              Criar login próprio para este barbeiro abrir/fechar seu caixa
+            </label>
+
+            {createAccountOnAdd && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                <input
+                  type="email"
+                  required
+                  placeholder="E-mail de acesso do barbeiro"
+                  value={barberEmail}
+                  onChange={(e) => setBarberEmail(e.target.value)}
+                  className="px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+                />
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  placeholder="Senha inicial (mín. 6 caracteres)"
+                  value={barberPassword}
+                  onChange={(e) => setBarberPassword(e.target.value)}
+                  className="px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+                />
+              </div>
+            )}
           </form>
 
           {barbers.length === 0 ? (
@@ -4781,32 +6433,102 @@ function OwnerDashboardShell({
               Nenhum barbeiro cadastrado ainda.
             </p>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {barbers.map((b) => {
                 const initials = b.name.split(' ').map((n) => n[0]).slice(0, 2).join('').toUpperCase();
+                const isBlocked = b.active === false;
+                const hasLogin = Boolean(b.user_id);
                 return (
                   <div
                     key={b.id}
-                    className="flex items-center justify-between p-4 rounded-2xl bg-zinc-950/90 border border-zinc-800/90"
+                    className={`p-4 rounded-2xl bg-zinc-950/90 border space-y-3 ${
+                      isBlocked ? 'border-rose-500/35 opacity-80' : 'border-zinc-800/90'
+                    }`}
                   >
-                    <div className="flex items-center gap-3.5">
-                      <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-amber-400 to-amber-600 text-zinc-950 font-black text-sm flex items-center justify-center">
-                        {initials}
-                      </div>
-                      <div>
-                        <p className="font-bold text-sm text-white">{b.name}</p>
-                        <p className="text-xs text-zinc-400">{b.role_title}</p>
-                        <span className="inline-block mt-1 px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-400 text-[11px] font-bold">
-                          Comissão: {b.commission_percent}%
-                        </span>
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-3.5">
+                        <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-amber-400 to-amber-600 text-zinc-950 font-black text-sm flex items-center justify-center shrink-0">
+                          {initials}
+                        </div>
+                        <div>
+                          <p className="font-bold text-sm text-white">{b.name}</p>
+                          <p className="text-xs text-zinc-400">{b.role_title || 'Barbeiro'}</p>
+                          {b.email && <p className="text-[11px] text-zinc-500 mt-0.5">{b.email}</p>}
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                            <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-400 text-[11px] font-bold">
+                              Serviços: {Number(b.commission_percent ?? 0)}%
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-400 text-[11px] font-bold">
+                              Produtos: {Number(b.product_commission_percent ?? 0)}%
+                            </span>
+                            {hasLogin ? (
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                                  isBlocked
+                                    ? 'bg-rose-500/15 text-rose-400'
+                                    : 'bg-emerald-500/15 text-emerald-400'
+                                }`}
+                              >
+                                {isBlocked ? 'Bloqueado' : 'Acesso Ativo'}
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-md bg-zinc-800 text-zinc-400 text-[11px] font-bold">
+                                Sem Login
+                              </span>
+                            )}
+                          </div>
+                        </div>
                       </div>
                     </div>
-                    <button
-                      onClick={() => handleDeleteBarber(b.id)}
-                      className="p-2 rounded-xl bg-zinc-900 text-rose-400 hover:bg-rose-500/20 transition"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-zinc-800/80">
+                      <button
+                        type="button"
+                        onClick={() => openEditBarberModal(b)}
+                        className="px-3 py-1.5 rounded-xl bg-zinc-900 text-zinc-200 border border-zinc-700 hover:border-amber-500/50 text-[11px] font-bold inline-flex items-center gap-1.5 transition"
+                      >
+                        <Edit3 className="w-3.5 h-3.5 text-amber-400" /> Editar / Comissões
+                      </button>
+
+                      {!hasLogin ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAccessModalBarber(b);
+                            setAccessEmail(b.email || '');
+                            setAccessPassword('');
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-amber-500/15 text-amber-400 border border-amber-500/30 hover:bg-amber-500/25 text-[11px] font-bold inline-flex items-center gap-1.5 transition"
+                        >
+                          <UserPlus className="w-3.5 h-3.5" /> Criar Acesso
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResetPwdBarber(b);
+                            setResetPwdValue('');
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-zinc-900 text-zinc-200 border border-zinc-700 hover:border-amber-500/40 text-[11px] font-bold inline-flex items-center gap-1.5 transition"
+                        >
+                          <Key className="w-3.5 h-3.5 text-amber-400" /> Redefinir Senha
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={barberAccountLoading}
+                        onClick={() => handleToggleBarberAccount(b)}
+                        className={`px-3 py-1.5 rounded-xl text-[11px] font-bold inline-flex items-center gap-1.5 transition ${
+                          isBlocked
+                            ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25'
+                            : 'bg-rose-500/15 text-rose-400 border border-rose-500/30 hover:bg-rose-500/25'
+                        }`}
+                      >
+                        {isBlocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                        {isBlocked ? 'Reativar' : 'Bloquear'}
+                      </button>
+                    </div>
                   </div>
                 );
               })}
@@ -4816,7 +6538,7 @@ function OwnerDashboardShell({
       )}
 
       {/* ABA FINANCEIRO */}
-      {activeTab === 'financeiro' && (
+      {activeTab === 'financeiro' && isManager && modFinanceiro && (
         <div className="space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-3 bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-5">
             <div>
@@ -5013,7 +6735,7 @@ function OwnerDashboardShell({
       )}
 
       {/* ABA ESTOQUE */}
-      {activeTab === 'estoque' && (
+      {activeTab === 'estoque' && isManager && modEstoque && (
         <div className="bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-6">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
             <div>
@@ -5135,14 +6857,393 @@ function OwnerDashboardShell({
         </div>
       )}
 
+      {/* MODAL ABRIR SESSÃO DE CAIXA */}
+      {showOpenSessionModal && (
+        <div className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleCreateCashSession}
+            className="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-3xl p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-black text-base text-white flex items-center gap-2">
+                  <Wallet className="w-4 h-4 text-amber-400" /> Abrir Sessão de Caixa
+                </h3>
+                <p className="text-xs text-zinc-400 mt-0.5">Defina barbeiro, turno e fundo de troco inicial</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowOpenSessionModal(false)}
+                className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-zinc-800"
+              >
+                <XCircle className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-zinc-400 uppercase mb-1">Barbeiro</label>
+              {isBarber ? (
+                <div className="px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-sm font-bold text-amber-400">
+                  {currentBarber?.name || profile?.full_name}
+                </div>
+              ) : (
+                <select
+                  required
+                  value={openSessionBarberId}
+                  onChange={(e) => setOpenSessionBarberId(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-sm text-white"
+                >
+                  {availableBarbersForOpen.map((b) => (
+                    <option key={b.id} value={b.id}>{b.name}</option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-zinc-400 uppercase mb-1">Turno</label>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {CASH_SHIFT_OPTIONS.map((sh) => (
+                  <button
+                    key={sh.id}
+                    type="button"
+                    onClick={() => setOpenSessionShift(sh.id)}
+                    className={`py-2 rounded-xl text-xs font-black border transition ${
+                      openSessionShift === sh.id
+                        ? 'bg-amber-500 text-zinc-950 border-amber-400'
+                        : 'bg-zinc-950 text-zinc-300 border-zinc-800 hover:border-zinc-700'
+                    }`}
+                  >
+                    {sh.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-zinc-400 uppercase mb-1">
+                Fundo de Troco na Gaveta (R$)
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                required
+                value={openSessionFloat}
+                onChange={(e) => setOpenSessionFloat(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-sm text-white"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowOpenSessionModal(false)}
+                className="px-4 py-2.5 rounded-xl bg-zinc-800 text-xs font-bold text-zinc-300"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={cashActionLoading}
+                className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-black"
+              >
+                {cashActionLoading ? 'Abrindo...' : 'Confirmar Abertura'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL FECHAMENTO DE SESSÃO COM CONFERÊNCIA DE GAVETA */}
+      {closingSession && (() => {
+        const sum = computeSessionSummary(closingSession);
+        const brb = barbers.find((b) => b.id === closingSession.barber_id);
+        const countedNum = Number(closingCountedCash) || 0;
+        const diff = Number((countedNum - sum.expectedCash).toFixed(2));
+        return (
+          <div className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm overflow-y-auto flex items-center justify-center p-4">
+            <form
+              onSubmit={handleConfirmCloseSession}
+              className="w-full max-w-lg bg-zinc-900 border border-zinc-800 rounded-3xl p-6 space-y-4 shadow-2xl my-8"
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="font-black text-base text-white flex items-center gap-2">
+                    <Lock className="w-4 h-4 text-rose-400" /> Fechar Sessão — {brb?.name || 'Barbeiro'}
+                  </h3>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    Turno: {getCashShiftLabel(closingSession.shift_label)} • Confira o dinheiro físico na gaveta
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setClosingSession(null)}
+                  className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-zinc-800"
+                >
+                  <XCircle className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 text-xs">
+                <div className="p-3 rounded-xl bg-zinc-950 border border-zinc-800">
+                  <span className="text-zinc-500 block">Total Serviços + Produtos</span>
+                  <strong className="text-white text-sm">R$ {sum.totalSales.toFixed(2)}</strong>
+                </div>
+                <div className="p-3 rounded-xl bg-zinc-950 border border-zinc-800">
+                  <span className="text-zinc-500 block">Comissão do Barbeiro</span>
+                  <strong className="text-amber-400 text-sm">R$ {sum.barberCommissionTotal.toFixed(2)}</strong>
+                </div>
+                <div className="p-3 rounded-xl bg-zinc-950 border border-zinc-800">
+                  <span className="text-zinc-500 block">Pix / Cartão</span>
+                  <strong className="text-zinc-200">R$ {sum.totalPix.toFixed(2)} / R$ {sum.totalCard.toFixed(2)}</strong>
+                </div>
+                <div className="p-3 rounded-xl bg-zinc-950 border border-amber-500/40">
+                  <span className="text-amber-400 block font-bold">Dinheiro Esperado na Gaveta</span>
+                  <strong className="text-amber-300 text-sm">R$ {sum.expectedCash.toFixed(2)}</strong>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-zinc-400 uppercase mb-1">
+                  Dinheiro Contado na Gaveta (R$)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  required
+                  value={closingCountedCash}
+                  onChange={(e) => setClosingCountedCash(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-sm font-black text-white"
+                />
+                <div className="mt-2">
+                  {diff === 0 ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 text-xs font-black">
+                      <CheckCircle2 className="w-3.5 h-3.5" /> Caixa Batido (Diferença R$ 0,00)
+                    </span>
+                  ) : diff > 0 ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-sky-500/15 text-sky-400 text-xs font-black">
+                      Sobra de Caixa: +R$ {diff.toFixed(2)}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-rose-500/15 text-rose-400 text-xs font-black">
+                      <AlertTriangle className="w-3.5 h-3.5" /> Falta no Caixa: -R$ {Math.abs(diff).toFixed(2)}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-zinc-400 uppercase mb-1">
+                  Observações do Fechamento (Opcional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={closingNotes}
+                  onChange={(e) => setClosingNotes(e.target.value)}
+                  placeholder="Ex: Troco conferido e entregue ao caixa central"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setClosingSession(null)}
+                  className="px-4 py-2.5 rounded-xl bg-zinc-800 text-xs font-bold text-zinc-300"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={cashActionLoading}
+                  className="px-5 py-2.5 rounded-xl bg-rose-500 hover:bg-rose-400 text-zinc-950 text-xs font-black"
+                >
+                  {cashActionLoading ? 'Fechando...' : 'Confirmar Fechamento'}
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
+
+      {/* MODAL EDITAR BARBEIRO & COMISSÕES */}
+      {editingBarber && (
+        <div className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveEditBarber}
+            className="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-3xl p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-black text-base text-white">Editar Barbeiro & Comissões</h3>
+              <button
+                type="button"
+                onClick={() => setEditingBarber(null)}
+                className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-zinc-800"
+              >
+                <XCircle className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-zinc-400 uppercase mb-1">Nome</label>
+              <input
+                type="text"
+                required
+                value={editBarberName}
+                onChange={(e) => setEditBarberName(e.target.value)}
+                className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-zinc-400 uppercase mb-1">Especialidade / Cargo</label>
+              <input
+                type="text"
+                value={editBarberRole}
+                onChange={(e) => setEditBarberRole(e.target.value)}
+                className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-amber-400 uppercase mb-1">Comissão Serviços (%)</label>
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  required
+                  value={editBarberCommission}
+                  onChange={(e) => setEditBarberCommission(e.target.value)}
+                  className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-sky-400 uppercase mb-1">Comissão Produtos (%)</label>
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  required
+                  value={editBarberProdCommission}
+                  onChange={(e) => setEditBarberProdCommission(e.target.value)}
+                  className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingBarber(null)}
+                className="px-4 py-2 rounded-xl bg-zinc-800 text-xs font-bold text-zinc-300"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={barberAccountLoading}
+                className="px-5 py-2 rounded-xl bg-amber-500 text-zinc-950 text-xs font-black"
+              >
+                {barberAccountLoading ? 'Salvando...' : 'Salvar Comissões'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL CRIAR ACESSO PARA BARBEIRO EXISTENTE */}
+      {accessModalBarber && (
+        <div className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleLinkBarberAccount}
+            className="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-3xl p-6 space-y-4 shadow-2xl"
+          >
+            <h3 className="font-black text-base text-white">Criar Login — {accessModalBarber.name}</h3>
+            <input
+              type="email"
+              required
+              placeholder="E-mail do barbeiro"
+              value={accessEmail}
+              onChange={(e) => setAccessEmail(e.target.value)}
+              className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+            />
+            <input
+              type="password"
+              required
+              minLength={6}
+              placeholder="Senha inicial (mín. 6 caracteres)"
+              value={accessPassword}
+              onChange={(e) => setAccessPassword(e.target.value)}
+              className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+            />
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setAccessModalBarber(null)}
+                className="px-4 py-2 rounded-xl bg-zinc-800 text-xs font-bold text-zinc-300"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={barberAccountLoading}
+                className="px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 text-xs font-black"
+              >
+                {barberAccountLoading ? 'Criando...' : 'Criar Acesso'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL REDEFINIR SENHA DO BARBEIRO */}
+      {resetPwdBarber && (
+        <div className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleResetBarberPassword}
+            className="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-3xl p-6 space-y-4 shadow-2xl"
+          >
+            <h3 className="font-black text-base text-white">Redefinir Senha — {resetPwdBarber.name}</h3>
+            <input
+              type="password"
+              required
+              minLength={6}
+              placeholder="Nova senha (mín. 6 caracteres)"
+              value={resetPwdValue}
+              onChange={(e) => setResetPwdValue(e.target.value)}
+              className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+            />
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setResetPwdBarber(null)}
+                className="px-4 py-2 rounded-xl bg-zinc-800 text-xs font-bold text-zinc-300"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={barberAccountLoading}
+                className="px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 text-xs font-black"
+              >
+                {barberAccountLoading ? 'Salvando...' : 'Atualizar Senha'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* MODAL CRIAÇÃO MANUAL DE AGENDAMENTO (DONO & SUPERADMIN) */}
       {showManualBookingModal && (
         <ManualBookingModal
           tenant={tenant}
           clients={clients}
           services={services}
-          barbers={barbers}
-          products={products}
+          barbers={modBarbeiros ? activeBarbers : []}
+          products={modEstoque ? products : []}
           appointments={appointments}
           onClose={() => setShowManualBookingModal(false)}
           onCreated={() => {
@@ -5913,6 +8014,7 @@ function ManualBookingModal({
           </div>
 
           {/* Reaproveitando os mesmos componentes de Produtos e Pagamento */}
+          {isModuleEnabled(tenant, 'estoque') && (
           <div>
             <div className="flex items-center justify-between mb-2">
               <label className="block text-[11px] font-bold uppercase text-zinc-400">
@@ -5930,6 +8032,7 @@ function ManualBookingModal({
               onChangeQty={handleProductQtyChange}
             />
           </div>
+          )}
 
           <div>
             <label className="block text-[11px] font-bold uppercase text-zinc-400 mb-2">
