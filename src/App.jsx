@@ -122,8 +122,14 @@ const PAYMENT_METHODS = [
   { id: 'cash', label: 'Dinheiro', icon: Banknote, desc: 'Pagamento em espécie' },
 ];
 
+const EXTRA_PAYMENT_METHODS = {
+  debit_card: { id: 'debit_card', label: 'Cartão de Débito', icon: CreditCard, desc: 'Débito na maquininha' },
+};
+
 const getPaymentMethodInfo = (methodId) =>
-  PAYMENT_METHODS.find((m) => m.id === methodId) || PAYMENT_METHODS[0];
+  PAYMENT_METHODS.find((m) => m.id === methodId) ||
+  EXTRA_PAYMENT_METHODS[methodId] ||
+  PAYMENT_METHODS[0];
 
 function PaymentMethodSelector({ value, onChange }) {
   return (
@@ -473,6 +479,12 @@ export default function App() {
       setProducts(productsData || []);
       setExpenses(expensesData || []);
       setProductSales(salesData || []);
+      if (cashSessionsRes?.error) {
+        console.error('Erro ao carregar cash_sessions:', cashSessionsRes.error);
+      }
+      if (cashMovementsRes?.error) {
+        console.error('Erro ao carregar cash_movements:', cashMovementsRes.error);
+      }
       setCashSessions(cashSessionsRes?.error ? [] : (cashSessionsRes?.data || []));
       setCashMovements(cashMovementsRes?.error ? [] : (cashMovementsRes?.data || []));
 
@@ -3109,15 +3121,193 @@ function OwnerDashboardShell({
     notify('Texto de vaga liberada carregado! Escolha o cliente para disparar.');
   };
 
+  const postAppointmentToCashSession = async (apt, preferredSession = null) => {
+    if (!modFluxoCaixa) {
+      return { ok: false, reason: 'module_disabled' };
+    }
+
+    // 1. Resolve a sessão aberta diretamente no Supabase (evita estado desatualizado)
+    let openSess = preferredSession;
+
+    if (!openSess) {
+      if (apt.barber_id) {
+        const { data, error } = await supabase
+          .from('cash_sessions')
+          .select('*')
+          .eq('tenant_id', tenant.id)
+          .eq('barber_id', apt.barber_id)
+          .eq('status', 'open')
+          .maybeSingle();
+
+        if (error) {
+          console.error('Erro ao consultar sessão aberta:', error);
+          return { ok: false, reason: 'error', message: error.message };
+        }
+        openSess = data;
+      } else {
+        // Agendamento "Sem preferência": usa caixa do barbeiro logado ou única sessão aberta
+        const { data: openList, error } = await supabase
+          .from('cash_sessions')
+          .select('*')
+          .eq('tenant_id', tenant.id)
+          .eq('status', 'open');
+
+        if (error) {
+          console.error('Erro ao consultar sessões abertas:', error);
+          return { ok: false, reason: 'error', message: error.message };
+        }
+
+        if (currentBarber) {
+          openSess = (openList || []).find((s) => s.barber_id === currentBarber.id) || null;
+        }
+        if (!openSess && (openList || []).length === 1) {
+          openSess = openList[0];
+        }
+      }
+    }
+
+    if (!openSess) {
+      return { ok: false, reason: 'no_open_session' };
+    }
+
+    // 2. Evita duplicidade consultando direto no banco
+    const { data: existingMovs, error: checkErr } = await supabase
+      .from('cash_movements')
+      .select('id')
+      .eq('tenant_id', tenant.id)
+      .eq('appointment_id', apt.id)
+      .limit(1);
+
+    if (checkErr) {
+      console.error('Erro ao verificar duplicidade no caixa:', checkErr);
+      return { ok: false, reason: 'error', message: checkErr.message };
+    }
+
+    if (existingMovs && existingMovs.length > 0) {
+      return { ok: true, alreadyPosted: true, session: openSess };
+    }
+
+    // 3. Calcula separadamente serviço e produtos extras com suas respectivas comissões
+    const targetBarberId = openSess.barber_id || apt.barber_id;
+    const brb = barbers.find((b) => b.id === targetBarberId);
+    const srv = services.find((s) => s.id === apt.service_id);
+    const extraProducts = Array.isArray(apt.selected_products) ? apt.selected_products : [];
+    const productsTotal = extraProducts.reduce(
+      (acc, item) => acc + Number(item.subtotal || (Number(item.unit_price || 0) * Number(item.quantity || 1))),
+      0
+    );
+
+    const totalSnapshot = Number(apt.price_snapshot ?? srv?.price ?? 0);
+    const serviceAmt = Number(
+      Math.max(0, extraProducts.length > 0 ? totalSnapshot - productsTotal : totalSnapshot).toFixed(2)
+    );
+
+    const srvCommPct = Number(brb?.commission_percent || 0);
+    const srvCommAmt = Number(((serviceAmt * srvCommPct) / 100).toFixed(2));
+    const prodCommPct = Number(brb?.product_commission_percent ?? 0);
+
+    const normalizedPm = ['pix', 'credit_card', 'debit_card', 'cash'].includes(apt.payment_method)
+      ? apt.payment_method
+      : 'pix';
+
+    const rowsToInsert = [];
+
+    if (serviceAmt > 0 || extraProducts.length === 0) {
+      rowsToInsert.push({
+        tenant_id: tenant.id,
+        session_id: openSess.id,
+        barber_id: targetBarberId,
+        entry_type: 'service',
+        payment_method: normalizedPm,
+        service_id: apt.service_id || null,
+        appointment_id: apt.id,
+        description: srv?.name ? `${srv.name} (Agenda)` : 'Atendimento Agenda',
+        quantity: 1,
+        unit_price: serviceAmt,
+        amount: serviceAmt,
+        commission_percent: srvCommPct,
+        commission_amount: srvCommAmt,
+        client_name: apt.client_name || null,
+        created_by: authUser?.id || null,
+      });
+    }
+
+    for (const item of extraProducts) {
+      const qty = Math.max(1, Number(item.quantity || 1));
+      const unitPrice = Number(item.unit_price || 0);
+      const itemTotal = Number((item.subtotal ?? unitPrice * qty).toFixed(2));
+      const itemCommAmt = Number(((itemTotal * prodCommPct) / 100).toFixed(2));
+
+      rowsToInsert.push({
+        tenant_id: tenant.id,
+        session_id: openSess.id,
+        barber_id: targetBarberId,
+        entry_type: 'product',
+        payment_method: normalizedPm,
+        product_id: item.product_id || null,
+        appointment_id: apt.id,
+        description: `${item.name || 'Produto'} (Agenda)`,
+        quantity: qty,
+        unit_price: unitPrice,
+        amount: itemTotal,
+        commission_percent: prodCommPct,
+        commission_amount: itemCommAmt,
+        client_name: apt.client_name || null,
+        created_by: authUser?.id || null,
+      });
+    }
+
+    const { error: mvErr } = await supabase.from('cash_movements').insert(rowsToInsert);
+    if (mvErr) {
+      console.error('Erro ao inserir em cash_movements:', mvErr);
+      return { ok: false, reason: 'error', message: mvErr.message };
+    }
+
+    // Vincula cash_session_id (e barber_id se estava vazio) sem travar caso coluna opcional não exista
+    const aptPatch = { cash_session_id: openSess.id };
+    if (!apt.barber_id && targetBarberId) {
+      aptPatch.barber_id = targetBarberId;
+    }
+    const { error: linkErr } = await supabase
+      .from('appointments')
+      .update(aptPatch)
+      .eq('id', apt.id);
+
+    if (linkErr) {
+      console.warn('Lançado no caixa, mas não foi possível atualizar cash_session_id no agendamento:', linkErr.message);
+    }
+
+    return { ok: true, alreadyPosted: false, session: openSess };
+  };
+
   const updateAppointmentStatus = async (apt, nextStatus) => {
     const payload = { status: nextStatus };
     if (nextStatus === 'cancelled') {
       payload.cancellation_reason = 'Cancelado pela barbearia';
+      payload.cash_session_id = null;
     } else if (nextStatus === 'no_show') {
       payload.cancellation_reason = 'Cliente faltou (No-show)';
+      payload.cash_session_id = null;
     }
 
-    await supabase.from('appointments').update(payload).eq('id', apt.id);
+    const { error: aptErr } = await supabase
+      .from('appointments')
+      .update(payload)
+      .eq('id', apt.id);
+
+    if (aptErr) {
+      notify('Erro ao atualizar agendamento: ' + aptErr.message);
+      return;
+    }
+
+    // Se saiu de concluído para cancelado/falta, estorna o lançamento automático do caixa
+    if ((nextStatus === 'cancelled' || nextStatus === 'no_show') && modFluxoCaixa) {
+      await supabase
+        .from('cash_movements')
+        .delete()
+        .eq('tenant_id', tenant.id)
+        .eq('appointment_id', apt.id);
+    }
 
     // Incrementa contador de faltas (no-show) na ficha do cliente
     if (nextStatus === 'no_show' && apt.client_phone) {
@@ -3131,61 +3321,45 @@ function OwnerDashboardShell({
       }
     }
 
-    // Se Fluxo de Caixa estiver ativo e o barbeiro tiver sessão aberta, lança automaticamente (sem duplicar)
-    if (nextStatus === 'completed' && modFluxoCaixa && apt.barber_id) {
-      const openSess = cashSessions.find(
-        (cs) => cs.barber_id === apt.barber_id && cs.status === 'open'
-      );
-      const alreadyPosted = cashMovements.some((m) => m.appointment_id === apt.id);
-      if (openSess && !alreadyPosted) {
-        const brb = barbers.find((b) => b.id === apt.barber_id);
-        const srv = services.find((s) => s.id === apt.service_id);
-        const amt = Number(apt.price_snapshot || 0);
-        const commPct = Number(brb?.commission_percent || 0);
-        const commAmt = Number(((amt * commPct) / 100).toFixed(2));
-        const normalizedPm = ['pix', 'credit_card', 'debit_card', 'cash'].includes(apt.payment_method)
-          ? apt.payment_method
-          : 'pix';
-
-        const { error: mvErr } = await supabase.from('cash_movements').insert({
-          tenant_id: tenant.id,
-          session_id: openSess.id,
-          barber_id: apt.barber_id,
-          entry_type: 'service',
-          payment_method: normalizedPm,
-          service_id: apt.service_id || null,
-          appointment_id: apt.id,
-          description: srv?.name ? `${srv.name} (Agenda)` : 'Atendimento Agenda',
-          quantity: 1,
-          unit_price: amt,
-          amount: amt,
-          commission_percent: commPct,
-          commission_amount: commAmt,
-          client_name: apt.client_name || null,
-          created_by: authUser?.id || null,
-        });
-
-        if (!mvErr) {
-          await supabase
-            .from('appointments')
-            .update({ cash_session_id: openSess.id })
-            .eq('id', apt.id);
-        }
-      }
-    }
-
     if (nextStatus === 'completed') {
-      notify('Atendimento concluído e lançado no caixa!');
+      const cashResult = await postAppointmentToCashSession(apt);
+      if (cashResult.ok) {
+        notify(
+          cashResult.alreadyPosted
+            ? 'Atendimento concluído (já constava no caixa).'
+            : 'Atendimento concluído e lançado no caixa aberto!'
+        );
+      } else if (cashResult.reason === 'no_open_session') {
+        notify('Atendimento concluído! Nenhum caixa aberto para este barbeiro (você pode puxar depois na aba Fluxo de Caixa).');
+      } else if (cashResult.reason === 'error') {
+        notify('Atendimento concluído, mas falhou ao lançar no caixa: ' + cashResult.message);
+      } else {
+        notify('Atendimento concluído!');
+      }
     } else if (nextStatus === 'no_show') {
       notify('Falta (No-show) registrada no histórico do cliente.');
     } else {
       notify('Agendamento cancelado e horário liberado.');
     }
+
     onRefresh();
   };
 
   const handleDeleteAppointment = async (apt) => {
     if (!window.confirm(`Excluir permanentemente o agendamento de ${apt.client_name}?`)) return;
+
+    // Estorna lançamentos no fluxo de caixa vinculados a este agendamento (se houver)
+    if (modFluxoCaixa) {
+      const { error: delMovErr } = await supabase
+        .from('cash_movements')
+        .delete()
+        .eq('tenant_id', tenant.id)
+        .eq('appointment_id', apt.id);
+
+      if (delMovErr) {
+        console.warn('Não foi possível remover lançamento no caixa:', delMovErr.message);
+      }
+    }
 
     if (Array.isArray(apt.selected_products) && apt.selected_products.length > 0) {
       for (const item of apt.selected_products) {
@@ -3196,13 +3370,19 @@ function OwnerDashboardShell({
             .update({ stock_qty: Number(prod.stock_qty || 0) + Number(item.quantity || 0) })
             .eq('id', prod.id);
         }
-        await supabase
+        const { data: matchingSale } = await supabase
           .from('product_sales')
-          .delete()
+          .select('id')
           .eq('tenant_id', tenant.id)
           .eq('product_id', item.product_id)
           .eq('sold_at', apt.date)
-          .eq('quantity', item.quantity);
+          .eq('quantity', item.quantity)
+          .limit(1)
+          .maybeSingle();
+
+        if (matchingSale?.id) {
+          await supabase.from('product_sales').delete().eq('id', matchingSale.id);
+        }
       }
     }
 
@@ -3676,12 +3856,27 @@ function OwnerDashboardShell({
 
       // Se for produto do estoque: baixa estoque e lança em product_sales
       if (cashEntryType === 'product' && prod) {
-        await Promise.all([
-          supabase
-            .from('products')
-            .update({ stock_qty: Math.max(0, Number(prod.stock_qty || 0) - finalQty) })
-            .eq('id', prod.id),
-          supabase.from('product_sales').insert({
+        await supabase
+          .from('products')
+          .update({ stock_qty: Math.max(0, Number(prod.stock_qty || 0) - finalQty) })
+          .eq('id', prod.id);
+
+        const { error: saleErr } = await supabase.from('product_sales').insert({
+          tenant_id: tenant.id,
+          product_id: prod.id,
+          product_name: prod.name,
+          quantity: finalQty,
+          unit_price: unitVal,
+          total_amount: totalAmount,
+          sold_at: todayStr,
+          cash_session_id: activeCashSession.id,
+          barber_id: activeCashSession.barber_id,
+          payment_method: finalPayment,
+        });
+
+        // Fallback caso a tabela product_sales ainda não possua as colunas extras
+        if (saleErr) {
+          await supabase.from('product_sales').insert({
             tenant_id: tenant.id,
             product_id: prod.id,
             product_name: prod.name,
@@ -3689,11 +3884,8 @@ function OwnerDashboardShell({
             unit_price: unitVal,
             total_amount: totalAmount,
             sold_at: todayStr,
-            cash_session_id: activeCashSession.id,
-            barber_id: activeCashSession.barber_id,
-            payment_method: finalPayment,
-          }),
-        ]);
+          });
+        }
       }
 
       setCashSelectedServiceId('');
@@ -3713,6 +3905,44 @@ function OwnerDashboardShell({
     }
   };
 
+  const handlePullAppointmentIntoActiveSession = async (apt) => {
+    if (!activeCashSession || activeCashSession.status !== 'open') {
+      notify('Abra uma sessão de caixa primeiro.');
+      return;
+    }
+    setCashActionLoading(true);
+    try {
+      if (apt.status !== 'completed') {
+        const { error: updErr } = await supabase
+          .from('appointments')
+          .update({
+            status: 'completed',
+            barber_id: apt.barber_id || activeCashSession.barber_id,
+          })
+          .eq('id', apt.id);
+
+        if (updErr) {
+          notify('Erro ao concluir agendamento: ' + updErr.message);
+          return;
+        }
+      }
+
+      const res = await postAppointmentToCashSession(apt, activeCashSession);
+      if (res.ok) {
+        notify(
+          res.alreadyPosted
+            ? 'Este agendamento já foi lançado no caixa.'
+            : `Agendamento de ${apt.client_name} lançado no caixa!`
+        );
+        onRefresh();
+      } else {
+        notify('Erro ao lançar no caixa: ' + (res.message || 'Verifique a sessão aberta.'));
+      }
+    } finally {
+      setCashActionLoading(false);
+    }
+  };
+
   const handleDeleteCashMovement = async (mov) => {
     if (!window.confirm(`Estornar "${mov.description}" (R$ ${Number(mov.amount || 0).toFixed(2)})?`)) return;
     setCashActionLoading(true);
@@ -3723,7 +3953,8 @@ function OwnerDashboardShell({
         return;
       }
 
-      if (mov.entry_type === 'product' && mov.product_id) {
+      // Se era um produto avulso do PDV (não vindo da agenda), devolve estoque e remove apenas 1 venda
+      if (mov.entry_type === 'product' && mov.product_id && !mov.appointment_id) {
         const prod = products.find((p) => p.id === mov.product_id);
         if (prod) {
           await supabase
@@ -3731,17 +3962,32 @@ function OwnerDashboardShell({
             .update({ stock_qty: Number(prod.stock_qty || 0) + Number(mov.quantity || 1) })
             .eq('id', prod.id);
         }
-        await supabase
+
+        const { data: saleRow } = await supabase
           .from('product_sales')
-          .delete()
+          .select('id')
           .eq('tenant_id', tenant.id)
-          .eq('cash_session_id', mov.session_id)
           .eq('product_id', mov.product_id)
-          .eq('quantity', mov.quantity);
+          .eq('quantity', mov.quantity || 1)
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (saleRow?.id) {
+          await supabase.from('product_sales').delete().eq('id', saleRow.id);
+        }
+      }
+
+      // Se o movimento estornado veio da Agenda, libera o agendamento para poder ser relançado
+      if (mov.appointment_id) {
+        await supabase
+          .from('appointments')
+          .update({ cash_session_id: null })
+          .eq('id', mov.appointment_id);
       }
 
       notify(
-        mov.entry_type === 'product'
+        mov.entry_type === 'product' && !mov.appointment_id
           ? 'Lançamento estornado e item devolvido ao estoque!'
           : 'Lançamento estornado com sucesso!'
       );
@@ -3977,6 +4223,16 @@ function OwnerDashboardShell({
     onRefresh();
   };
 
+  const getLocalDateStr = (isoStr) => {
+    if (!isoStr) return '';
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return String(isoStr).slice(0, 10);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
   const todayAppointments = scopedAppointments.filter(
     (a) => a.date === todayStr && a.status !== 'cancelled' && a.status !== 'no_show'
   );
@@ -3989,12 +4245,28 @@ function OwnerDashboardShell({
   const monthSales = productSales.filter((s) => s.sold_at?.startsWith(selectedMonth));
   const monthExpenses = expenses.filter((e) => e.date?.startsWith(selectedMonth));
 
-  const servicesRevenue = monthCompletedApts.reduce((acc, a) => acc + Number(a.price_snapshot || 0), 0);
+  // Lançamentos avulsos do Caixa (PDV) no mês — exclui serviços já vindos da Agenda (appointment_id)
+  const monthPdvServices = cashMovements.filter(
+    (m) =>
+      m.entry_type === 'service' &&
+      !m.appointment_id &&
+      getLocalDateStr(m.created_at).startsWith(selectedMonth)
+  );
+  const monthPdvProducts = cashMovements.filter(
+    (m) =>
+      m.entry_type === 'product' &&
+      getLocalDateStr(m.created_at).startsWith(selectedMonth)
+  );
+
+  const aptsServicesRevenue = monthCompletedApts.reduce((acc, a) => acc + Number(a.price_snapshot || 0), 0);
+  const pdvServicesRevenue = monthPdvServices.reduce((acc, m) => acc + Number(m.amount || 0), 0);
+  const servicesRevenue = aptsServicesRevenue + pdvServicesRevenue;
+
   const projectedRevenue = monthScheduledApts.reduce((acc, a) => acc + Number(a.price_snapshot || 0), 0);
   const productsRevenue = monthSales.reduce((acc, s) => acc + Number(s.total_amount || 0), 0);
   const grossRevenue = servicesRevenue + productsRevenue;
 
-  // Detalhamento do faturamento de atendimentos do mês por forma de pagamento
+  // Detalhamento do faturamento do mês por forma de pagamento (Agenda + PDV Serviços + Produtos com forma registrada)
   const normalizePaymentMethod = (method) => {
     const m = String(method || '').toLowerCase().trim();
     if (m.includes('pix')) return 'pix';
@@ -4004,7 +4276,10 @@ function OwnerDashboardShell({
       m.includes('cartão') ||
       m.includes('credit') ||
       m.includes('credito') ||
-      m.includes('crédito')
+      m.includes('crédito') ||
+      m.includes('debit') ||
+      m.includes('debito') ||
+      m.includes('débito')
     ) {
       return 'credit_card';
     }
@@ -4019,11 +4294,34 @@ function OwnerDashboardShell({
     return 'other';
   };
 
-  const paymentBreakdown = monthCompletedApts.reduce(
-    (acc, apt) => {
-      const key = normalizePaymentMethod(apt.payment_method);
-      const val = Number(apt.price_snapshot || 0);
-      acc[key].total += val;
+  const monthSalesWithPayment = monthSales.filter((s) => Boolean(s.payment_method));
+  const monthSalesWithoutPayment = monthSales.filter((s) => !s.payment_method);
+  const untrackedProductsRevenue = monthSalesWithoutPayment.reduce(
+    (acc, s) => acc + Number(s.total_amount || 0),
+    0
+  );
+
+  const paymentEntries = [
+    ...monthCompletedApts.map((a) => ({
+      payment_method: a.payment_method,
+      amount: Number(a.price_snapshot || 0),
+    })),
+    ...monthPdvServices.map((m) => ({
+      payment_method: m.payment_method,
+      amount: Number(m.amount || 0),
+    })),
+    ...monthSalesWithPayment.map((s) => ({
+      payment_method: s.payment_method,
+      amount: Number(s.total_amount || 0),
+    })),
+  ];
+
+  const paymentTrackedTotal = paymentEntries.reduce((acc, item) => acc + item.amount, 0);
+
+  const paymentBreakdown = paymentEntries.reduce(
+    (acc, item) => {
+      const key = normalizePaymentMethod(item.payment_method);
+      acc[key].total += item.amount;
       acc[key].count += 1;
       return acc;
     },
@@ -4036,7 +4334,7 @@ function OwnerDashboardShell({
   );
 
   const getPaymentPercent = (value) =>
-    servicesRevenue > 0 ? Math.round((value / servicesRevenue) * 100) : 0;
+    paymentTrackedTotal > 0 ? Math.round((value / paymentTrackedTotal) * 100) : 0;
 
   const paymentCards = [
     {
@@ -4054,7 +4352,7 @@ function OwnerDashboardShell({
     },
     {
       key: 'credit_card',
-      label: 'Cartão de Crédito',
+      label: 'Cartão (Créd. / Déb.)',
       icon: CreditCard,
       total: paymentBreakdown.credit_card.total,
       count: paymentBreakdown.credit_card.count,
@@ -4080,11 +4378,43 @@ function OwnerDashboardShell({
     },
   ];
 
+  // Comissões por Barbeiro (Agenda + Serviços avulsos PDV + Produtos PDV)
   const barberCommissions = barbers.map((b) => {
     const bApts = monthCompletedApts.filter((a) => a.barber_id === b.id);
-    const totalGenerated = bApts.reduce((acc, a) => acc + Number(a.price_snapshot || 0), 0);
-    const commissionDue = totalGenerated * (Number(b.commission_percent || 0) / 100);
-    return { ...b, count: bApts.length, totalGenerated, commissionDue };
+    const bPdvServices = monthPdvServices.filter((m) => m.barber_id === b.id);
+    const bPdvProducts = monthPdvProducts.filter((m) => m.barber_id === b.id);
+
+    const aptsGenerated = bApts.reduce((acc, a) => acc + Number(a.price_snapshot || 0), 0);
+    const pdvServicesGenerated = bPdvServices.reduce((acc, m) => acc + Number(m.amount || 0), 0);
+    const pdvProductsGenerated = bPdvProducts.reduce((acc, m) => acc + Number(m.amount || 0), 0);
+    const totalGenerated = aptsGenerated + pdvServicesGenerated + pdvProductsGenerated;
+
+    const aptsCommission = aptsGenerated * (Number(b.commission_percent || 0) / 100);
+    const pdvServicesCommission = bPdvServices.reduce(
+      (acc, m) =>
+        acc +
+        (m.commission_amount != null
+          ? Number(m.commission_amount)
+          : (Number(m.amount || 0) * Number(b.commission_percent || 0)) / 100),
+      0
+    );
+    const pdvProductsCommission = bPdvProducts.reduce(
+      (acc, m) =>
+        acc +
+        (m.commission_amount != null
+          ? Number(m.commission_amount)
+          : (Number(m.amount || 0) * Number(b.product_commission_percent ?? 0)) / 100),
+      0
+    );
+    const commissionDue = aptsCommission + pdvServicesCommission + pdvProductsCommission;
+
+    return {
+      ...b,
+      count: bApts.length + bPdvServices.length,
+      productSalesCount: bPdvProducts.length,
+      totalGenerated,
+      commissionDue,
+    };
   });
 
   const totalCommissions = barberCommissions.reduce((acc, b) => acc + b.commissionDue, 0);
@@ -4128,9 +4458,38 @@ function OwnerDashboardShell({
 
     const monthLabel = formatMonthLabel(selectedMonth);
     const generatedAt = new Date().toLocaleString('pt-BR');
-    const sortedCompletedApts = [...monthCompletedApts].sort((a, b) =>
-      `${a.date || ''} ${a.time || ''}`.localeCompare(`${b.date || ''} ${b.time || ''}`)
-    );
+
+    const combinedServiceEntries = [
+      ...monthCompletedApts.map((a) => {
+        const srv = services.find((s) => s.id === a.service_id);
+        const barb = barbers.find((b) => b.id === a.barber_id);
+        return {
+          date: a.date || '',
+          time: (a.time || '').slice(0, 5),
+          client: a.client_name || '-',
+          service: srv?.name ? `${srv.name} (Agenda)` : 'Atendimento (Agenda)',
+          barber: barb?.name || '-',
+          payment: a.payment_method ? getPaymentMethodInfo(a.payment_method).label : '-',
+          amount: Number(a.price_snapshot || 0),
+        };
+      }),
+      ...monthPdvServices.map((m) => {
+        const barb = barbers.find((b) => b.id === m.barber_id);
+        const dt = new Date(m.created_at);
+        const timeStr = !Number.isNaN(dt.getTime())
+          ? dt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+          : '-';
+        return {
+          date: getLocalDateStr(m.created_at),
+          time: timeStr,
+          client: m.client_name || 'Avulso (PDV)',
+          service: `${m.description || 'Serviço Avulso'} (PDV)`,
+          barber: barb?.name || '-',
+          payment: m.payment_method ? getPaymentMethodInfo(m.payment_method).label : '-',
+          amount: Number(m.amount || 0),
+        };
+      }),
+    ].sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
 
     const paymentRowsHtml = [
       ...paymentCards.map(
@@ -4223,25 +4582,22 @@ function OwnerDashboardShell({
         : '';
 
     const completedAptsRowsHtml =
-      sortedCompletedApts.length > 0
-        ? sortedCompletedApts
-            .map((a) => {
-              const srv = services.find((s) => s.id === a.service_id);
-              const barb = barbers.find((b) => b.id === a.barber_id);
-              const pmLabel = a.payment_method ? getPaymentMethodInfo(a.payment_method).label : '-';
-              return `
+      combinedServiceEntries.length > 0
+        ? combinedServiceEntries
+            .map(
+              (item) => `
         <tr>
-          <td>${formatDateBR(a.date)}</td>
-          <td>${escapeHtml((a.time || '').slice(0, 5))}</td>
-          <td>${escapeHtml(a.client_name || '-')}</td>
-          <td>${escapeHtml(srv?.name || 'Atendimento')}</td>
-          <td>${escapeHtml(barb?.name || '-')}</td>
-          <td>${escapeHtml(pmLabel)}</td>
-          <td class="num"><strong>${formatBRL(a.price_snapshot)}</strong></td>
-        </tr>`;
-            })
+          <td>${formatDateBR(item.date)}</td>
+          <td>${escapeHtml(item.time)}</td>
+          <td>${escapeHtml(item.client)}</td>
+          <td>${escapeHtml(item.service)}</td>
+          <td>${escapeHtml(item.barber)}</td>
+          <td>${escapeHtml(item.payment)}</td>
+          <td class="num"><strong>${formatBRL(item.amount)}</strong></td>
+        </tr>`
+            )
             .join('')
-        : `<tr><td colspan="7" class="empty">Nenhum atendimento concluído nesta competência.</td></tr>`;
+        : `<tr><td colspan="7" class="empty">Nenhum atendimento ou serviço avulso registrado nesta competência.</td></tr>`;
 
     const reportHtml = `<!DOCTYPE html>
 <html lang="pt-BR">
@@ -4448,7 +4804,7 @@ function OwnerDashboardShell({
       <div class="kpi ${netProfit >= 0 ? 'net-pos' : 'net-neg'}">
         <div class="label">Rendimento Líquido</div>
         <div class="val">${formatBRL(netProfit)}</div>
-        <div class="hint">${monthCompletedApts.length} atendimento(s) concluído(s)</div>
+        <div class="hint">${combinedServiceEntries.length} serviço(s) (${monthCompletedApts.length} agenda + ${monthPdvServices.length} PDV)</div>
       </div>
     </div>
 
@@ -4458,12 +4814,12 @@ function OwnerDashboardShell({
     </div>
 
     <div class="section">
-      <h2>Faturamento por Forma de Pagamento (Atendimentos Concluídos)</h2>
+      <h2>Faturamento por Forma de Pagamento (Agenda + Caixa PDV)</h2>
       <table>
         <thead>
           <tr>
             <th>Forma de Pagamento</th>
-            <th class="num">Atendimentos</th>
+            <th class="num">Lançamentos</th>
             <th class="num">Participação</th>
             <th class="num">Total</th>
           </tr>
@@ -4473,10 +4829,10 @@ function OwnerDashboardShell({
         </tbody>
         <tfoot>
           <tr>
-            <td><strong>Total em Atendimentos Concluídos</strong></td>
-            <td class="num"><strong>${monthCompletedApts.length}</strong></td>
+            <td><strong>Total com Forma Registrada</strong></td>
+            <td class="num"><strong>${paymentEntries.length}</strong></td>
             <td class="num"><strong>100%</strong></td>
-            <td class="num"><strong>${formatBRL(servicesRevenue)}</strong></td>
+            <td class="num"><strong>${formatBRL(paymentTrackedTotal)}</strong></td>
           </tr>
         </tfoot>
       </table>
@@ -4531,7 +4887,7 @@ function OwnerDashboardShell({
     ${salesSectionHtml}
 
     <div class="section allow-break">
-      <h2>Detalhamento de Atendimentos Concluídos (${sortedCompletedApts.length})</h2>
+      <h2>Detalhamento de Serviços Realizados (${combinedServiceEntries.length})</h2>
       <table>
         <thead>
           <tr>
@@ -5606,6 +5962,81 @@ function OwnerDashboardShell({
                   </div>
                 </div>
 
+                {/* Agenda de Hoje pendente de lançamento nesta sessão */}
+                {(() => {
+                  const postedAptIds = new Set(
+                    cashMovements.filter((m) => m.appointment_id).map((m) => m.appointment_id)
+                  );
+                  const pendingTodayApts = scopedAppointments
+                    .filter(
+                      (a) =>
+                        a.date === todayStr &&
+                        (a.status === 'scheduled' || a.status === 'completed') &&
+                        (!a.barber_id || a.barber_id === activeCashSession.barber_id) &&
+                        !postedAptIds.has(a.id)
+                    )
+                    .sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+
+                  if (pendingTodayApts.length === 0) return null;
+
+                  return (
+                    <div className="p-4 rounded-2xl bg-amber-500/5 border border-amber-500/30 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h4 className="text-xs font-black uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+                            <Calendar className="w-3.5 h-3.5" />
+                            Agenda de Hoje Pendente no Caixa ({pendingTodayApts.length})
+                          </h4>
+                          <p className="text-[11px] text-zinc-400 mt-0.5">
+                            Clique em <strong>Lançar no Caixa</strong> para concluir e registrar o valor automaticamente neste turno
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                        {pendingTodayApts.map((apt) => {
+                          const srv = services.find((s) => s.id === apt.service_id);
+                          return (
+                            <div
+                              key={apt.id}
+                              className="flex items-center justify-between gap-3 p-3 rounded-xl bg-zinc-950/90 border border-zinc-800"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span className="text-xs font-black text-amber-400">
+                                    {apt.time?.slice(0, 5)}
+                                  </span>
+                                  <span className="text-xs font-bold text-white truncate">
+                                    {apt.client_name}
+                                  </span>
+                                  {apt.status === 'completed' && (
+                                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[10px] font-bold">
+                                      Concluído
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[11px] text-zinc-400 truncate mt-0.5">
+                                  {srv?.name || 'Serviço'} • R$ {Number(apt.price_snapshot || srv?.price || 0).toFixed(2)} •{' '}
+                                  {getCashPaymentLabel(apt.payment_method)}
+                                </p>
+                              </div>
+
+                              <button
+                                type="button"
+                                disabled={cashActionLoading}
+                                onClick={() => handlePullAppointmentIntoActiveSession(apt)}
+                                className="shrink-0 px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-zinc-950 text-[11px] font-black transition"
+                              >
+                                {apt.status === 'completed' ? 'Puxar p/ Caixa' : 'Concluir & Lançar'}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {/* PDV Rápido da Sessão (Serviços, Produtos do Estoque, Suprimento, Sangria) */}
                 <form onSubmit={handleAddCashMovement} className="p-5 rounded-2xl bg-zinc-950/90 border border-zinc-800 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -6605,11 +7036,11 @@ function OwnerDashboardShell({
                   Faturamento por Forma de Pagamento ({selectedMonth})
                 </h3>
                 <p className="text-xs text-zinc-400 mt-0.5">
-                  Baseado nos {monthCompletedApts.length} atendimento(s) concluído(s) no mês
+                  {monthCompletedApts.length} agenda • {monthPdvServices.length} serviço(s) PDV • {monthSalesWithPayment.length} produto(s) PDV
                 </p>
               </div>
               <span className="px-3 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-bold text-zinc-200">
-                Total em atendimentos: <strong className="text-amber-400">R$ {servicesRevenue.toFixed(2)}</strong>
+                Total rastreado: <strong className="text-amber-400">R$ {paymentTrackedTotal.toFixed(2)}</strong>
               </span>
             </div>
 
@@ -6645,26 +7076,26 @@ function OwnerDashboardShell({
                     </div>
 
                     <p className="text-[11px] text-zinc-500">
-                      {item.count} {item.count === 1 ? 'atendimento concluído' : 'atendimentos concluídos'}
+                      {item.count} {item.count === 1 ? 'lançamento registrado' : 'lançamentos registrados'}
                     </p>
                   </div>
                 );
               })}
             </div>
 
-            {(paymentBreakdown.other.count > 0 || productsRevenue > 0) && (
+            {(paymentBreakdown.other.count > 0 || untrackedProductsRevenue > 0) && (
               <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-zinc-800/80 text-[11px] text-zinc-400">
                 {paymentBreakdown.other.count > 0 && (
                   <span>
                     Outros / não informado:{' '}
                     <strong className="text-zinc-200">R$ {paymentBreakdown.other.total.toFixed(2)}</strong> (
-                    {paymentBreakdown.other.count} atend.)
+                    {paymentBreakdown.other.count} lanç.)
                   </span>
                 )}
-                {productsRevenue > 0 && (
+                {untrackedProductsRevenue > 0 && (
                   <span>
                     Vendas avulsas de estoque (sem forma registrada):{' '}
-                    <strong className="text-zinc-200">R$ {productsRevenue.toFixed(2)}</strong>
+                    <strong className="text-zinc-200">R$ {untrackedProductsRevenue.toFixed(2)}</strong>
                   </span>
                 )}
               </div>
@@ -6682,7 +7113,9 @@ function OwnerDashboardShell({
                     <div key={b.id} className="flex justify-between items-center p-3.5 rounded-2xl bg-zinc-950 border border-zinc-800">
                       <div>
                         <p className="font-bold text-white">{b.name} ({b.commission_percent}%)</p>
-                        <p className="text-zinc-500 mt-0.5">{b.count} cortes • Gerou R$ {b.totalGenerated.toFixed(2)}</p>
+                        <p className="text-zinc-500 mt-0.5">
+                          {b.count} serviço(s){b.productSalesCount > 0 ? ` + ${b.productSalesCount} prod.` : ''} • Gerou R$ {b.totalGenerated.toFixed(2)}
+                        </p>
                       </div>
                       <span className="font-black text-amber-400 text-sm">R$ {b.commissionDue.toFixed(2)}</span>
                     </div>
