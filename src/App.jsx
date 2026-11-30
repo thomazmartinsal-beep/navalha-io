@@ -4837,6 +4837,478 @@ function OwnerDashboardShell({
 
   const maxChartVal = Math.max(grossRevenue, totalCommissions, totalExpenses, Math.abs(netProfit), 1);
 
+  // ============================================================================
+  // FLUXO DE CAIXA MENSAL POR BARBEIRO (SESSÕES + MOVIMENTAÇÕES DO MÊS)
+  // ============================================================================
+  const monthCashSessions = cashSessions.filter((cs) =>
+    getLocalDateStr(cs.opened_at).startsWith(selectedMonth)
+  );
+  const monthCashMovements = cashMovements.filter((m) =>
+    getLocalDateStr(m.created_at).startsWith(selectedMonth)
+  );
+
+  const monthlyBarberCashFlow = barbers
+    .map((b) => {
+      const bSessions = monthCashSessions.filter((cs) => cs.barber_id === b.id);
+      const bMovs = monthCashMovements.filter((m) => m.barber_id === b.id);
+
+      const totalServices = bMovs
+        .filter((m) => m.entry_type === 'service')
+        .reduce((acc, m) => acc + Number(m.amount || 0), 0);
+      const totalProducts = bMovs
+        .filter((m) => m.entry_type === 'product')
+        .reduce((acc, m) => acc + Number(m.amount || 0), 0);
+      const totalSales = totalServices + totalProducts;
+
+      const salesMovs = bMovs.filter(
+        (m) => m.entry_type === 'service' || m.entry_type === 'product'
+      );
+      const totalPix = salesMovs
+        .filter((m) => m.payment_method === 'pix')
+        .reduce((acc, m) => acc + Number(m.amount || 0), 0);
+      const totalCard = salesMovs
+        .filter(
+          (m) => m.payment_method === 'credit_card' || m.payment_method === 'debit_card'
+        )
+        .reduce((acc, m) => acc + Number(m.amount || 0), 0);
+      const totalCash = salesMovs
+        .filter((m) => m.payment_method === 'cash')
+        .reduce((acc, m) => acc + Number(m.amount || 0), 0);
+
+      const totalSuprimentos = bMovs
+        .filter((m) => m.entry_type === 'suprimento')
+        .reduce((acc, m) => acc + Number(m.amount || 0), 0);
+      const totalSangrias = bMovs
+        .filter((m) => m.entry_type === 'sangria')
+        .reduce((acc, m) => acc + Number(m.amount || 0), 0);
+
+      const openingAmount = bSessions.reduce(
+        (acc, cs) => acc + Number(cs.opening_amount || 0),
+        0
+      );
+      const expectedCash = bSessions.reduce(
+        (acc, cs) => acc + computeSessionSummary(cs).expectedCash,
+        0
+      );
+      const closedSessions = bSessions.filter((cs) => cs.status === 'closed');
+      const openSessionsCount = bSessions.filter((cs) => cs.status === 'open').length;
+
+      const countedCash = closedSessions.reduce(
+        (acc, cs) => acc + Number(cs.counted_cash ?? 0),
+        0
+      );
+      const cashDifference = closedSessions.reduce(
+        (acc, cs) => acc + Number(cs.cash_difference ?? 0),
+        0
+      );
+
+      const barberCommission = bMovs.reduce(
+        (acc, m) => acc + Number(m.commission_amount || 0),
+        0
+      );
+      const houseNet = totalSales - barberCommission;
+      const netCashFlow = totalSales + totalSuprimentos - totalSangrias;
+
+      return {
+        id: b.id,
+        name: b.name,
+        role_title: b.role_title || 'Barbeiro',
+        commission_percent: Number(b.commission_percent || 0),
+        product_commission_percent: Number(b.product_commission_percent ?? 0),
+        sessionsCount: bSessions.length,
+        closedSessionsCount: closedSessions.length,
+        openSessionsCount,
+        movementsCount: bMovs.length,
+        openingAmount,
+        totalServices,
+        totalProducts,
+        totalSales,
+        totalPix,
+        totalCard,
+        totalCash,
+        totalSuprimentos,
+        totalSangrias,
+        expectedCash,
+        countedCash,
+        cashDifference,
+        barberCommission,
+        houseNet,
+        netCashFlow,
+      };
+    })
+    .sort((a, b) => b.totalSales - a.totalSales);
+
+  const monthlyCashFlowTotals = monthlyBarberCashFlow.reduce(
+    (acc, item) => ({
+      sessionsCount: acc.sessionsCount + item.sessionsCount,
+      closedSessionsCount: acc.closedSessionsCount + item.closedSessionsCount,
+      openSessionsCount: acc.openSessionsCount + item.openSessionsCount,
+      movementsCount: acc.movementsCount + item.movementsCount,
+      openingAmount: acc.openingAmount + item.openingAmount,
+      totalServices: acc.totalServices + item.totalServices,
+      totalProducts: acc.totalProducts + item.totalProducts,
+      totalSales: acc.totalSales + item.totalSales,
+      totalPix: acc.totalPix + item.totalPix,
+      totalCard: acc.totalCard + item.totalCard,
+      totalCash: acc.totalCash + item.totalCash,
+      totalSuprimentos: acc.totalSuprimentos + item.totalSuprimentos,
+      totalSangrias: acc.totalSangrias + item.totalSangrias,
+      expectedCash: acc.expectedCash + item.expectedCash,
+      countedCash: acc.countedCash + item.countedCash,
+      cashDifference: acc.cashDifference + item.cashDifference,
+      barberCommission: acc.barberCommission + item.barberCommission,
+      houseNet: acc.houseNet + item.houseNet,
+      netCashFlow: acc.netCashFlow + item.netCashFlow,
+    }),
+    {
+      sessionsCount: 0,
+      closedSessionsCount: 0,
+      openSessionsCount: 0,
+      movementsCount: 0,
+      openingAmount: 0,
+      totalServices: 0,
+      totalProducts: 0,
+      totalSales: 0,
+      totalPix: 0,
+      totalCard: 0,
+      totalCash: 0,
+      totalSuprimentos: 0,
+      totalSangrias: 0,
+      expectedCash: 0,
+      countedCash: 0,
+      cashDifference: 0,
+      barberCommission: 0,
+      houseNet: 0,
+      netCashFlow: 0,
+    }
+  );
+
+  // Indicadores percentuais para o Comparativo Financeiro
+  const profitMarginPct = grossRevenue > 0 ? (netProfit / grossRevenue) * 100 : 0;
+  const commissionsSharePct = grossRevenue > 0 ? (totalCommissions / grossRevenue) * 100 : 0;
+  const expensesSharePct = grossRevenue > 0 ? (totalExpenses / grossRevenue) * 100 : 0;
+  const netSharePct = grossRevenue > 0 ? Math.max(0, (netProfit / grossRevenue) * 100) : 0;
+  const servicesSharePct = grossRevenue > 0 ? (servicesRevenue / grossRevenue) * 100 : 0;
+  const productsSharePct = grossRevenue > 0 ? (productsRevenue / grossRevenue) * 100 : 0;
+  const maxBarberCashSales = Math.max(
+    ...monthlyBarberCashFlow.map((b) => b.totalSales),
+    1
+  );
+
+  // Exportação dedicada do Fluxo de Caixa Mensal por Barbeiro (PDF / Impressão)
+  const handleExportMonthlyCashFlowPdf = () => {
+    const escapeHtml = (str) =>
+      String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
+    const formatBRL = (val) =>
+      Number(val || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
+    const formatMonthLabel = (ym) => {
+      if (!ym || !ym.includes('-')) return ym || '';
+      const [year, month] = ym.split('-').map(Number);
+      const months = [
+        'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+        'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro',
+      ];
+      return `${months[(month || 1) - 1] || month} de ${year}`;
+    };
+
+    const monthLabel = formatMonthLabel(selectedMonth);
+    const generatedAt = new Date().toLocaleString('pt-BR');
+
+    const barberRowsHtml =
+      monthlyBarberCashFlow.length > 0
+        ? monthlyBarberCashFlow
+            .map(
+              (b) => `
+          <tr>
+            <td>
+              <strong>${escapeHtml(b.name)}</strong>
+              <div class="sub">${escapeHtml(b.role_title)} • ${b.commission_percent}% serv / ${b.product_commission_percent}% prod</div>
+            </td>
+            <td class="num">${b.sessionsCount} (${b.movementsCount} lanç.)</td>
+            <td class="num">${formatBRL(b.totalServices)}</td>
+            <td class="num">${formatBRL(b.totalProducts)}</td>
+            <td class="num"><strong>${formatBRL(b.totalSales)}</strong></td>
+            <td class="num">${formatBRL(b.totalPix)}</td>
+            <td class="num">${formatBRL(b.totalCard)}</td>
+            <td class="num">${formatBRL(b.totalCash)}</td>
+            <td class="num">+${formatBRL(b.totalSuprimentos)} / -${formatBRL(b.totalSangrias)}</td>
+            <td class="num">${formatBRL(b.barberCommission)}</td>
+            <td class="num pos"><strong>${formatBRL(b.houseNet)}</strong></td>
+            <td class="num ${b.cashDifference < 0 ? 'neg' : b.cashDifference > 0 ? 'pos' : ''}">
+              ${b.closedSessionsCount === 0 ? '—' : b.cashDifference === 0 ? 'Batido' : (b.cashDifference > 0 ? '+' : '') + formatBRL(b.cashDifference)}
+            </td>
+          </tr>`
+            )
+            .join('')
+        : `<tr><td colspan="12" class="empty">Nenhum barbeiro cadastrado para esta competência.</td></tr>`;
+
+    const sessionsRowsHtml =
+      monthCashSessions.length > 0
+        ? monthCashSessions
+            .map((sess) => {
+              const brb = barbers.find((b) => b.id === sess.barber_id);
+              const sum = computeSessionSummary(sess);
+              const diff = sess.status === 'closed' ? Number(sess.cash_difference || 0) : 0;
+              return `
+          <tr>
+            <td>${new Date(sess.opened_at).toLocaleDateString('pt-BR')}</td>
+            <td><strong>${escapeHtml(brb?.name || 'Barbeiro')}</strong></td>
+            <td>${escapeHtml(getCashShiftLabel(sess.shift_label))}</td>
+            <td>${sess.status === 'open' ? 'Aberta' : 'Fechada'}</td>
+            <td class="num">${formatBRL(sum.totalSales)}</td>
+            <td class="num">${formatBRL(sum.totalPix)} / ${formatBRL(sum.totalCard)} / ${formatBRL(sum.totalCash)}</td>
+            <td class="num">${formatBRL(sum.barberCommissionTotal)}</td>
+            <td class="num ${diff < 0 ? 'neg' : diff > 0 ? 'pos' : ''}">
+              ${sess.status === 'open' ? 'Em aberto' : diff === 0 ? 'Batido' : (diff > 0 ? '+' : '') + formatBRL(diff)}
+            </td>
+          </tr>`;
+            })
+            .join('')
+        : `<tr><td colspan="8" class="empty">Nenhuma sessão de caixa aberta neste mês.</td></tr>`;
+
+    const html = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>Fluxo de Caixa Mensal por Barbeiro - ${escapeHtml(tenant.name)} (${escapeHtml(selectedMonth)})</title>
+  <style>
+    @page { size: A4 landscape; margin: 12mm; }
+    * { box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; color: #18181b; background: #f4f4f5; margin: 0; padding: 18px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .toolbar { max-width: 1120px; margin: 0 auto 14px auto; display: flex; justify-content: space-between; align-items: center; background: #18181b; color: #fff; padding: 10px 16px; border-radius: 10px; }
+    .btn { border: none; border-radius: 8px; padding: 8px 14px; font-size: 12px; font-weight: 700; cursor: pointer; }
+    .btn-primary { background: #f59e0b; color: #09090b; }
+    .btn-secondary { background: #27272a; color: #e4e4e7; margin-left: 6px; }
+    .sheet { max-width: 1120px; margin: 0 auto; background: #fff; border-radius: 12px; padding: 24px 28px; box-shadow: 0 8px 30px rgba(0,0,0,0.08); }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #f59e0b; padding-bottom: 14px; margin-bottom: 18px; }
+    .header h1 { margin: 0; font-size: 19px; text-transform: uppercase; }
+    .header p { margin: 3px 0 0; font-size: 12px; color: #52525b; }
+    .badge { display: inline-block; background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; font-weight: 800; font-size: 11px; padding: 3px 10px; border-radius: 999px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-bottom: 18px; }
+    .kpi { border: 1px solid #e4e4e7; border-radius: 10px; padding: 11px; background: #fafafa; }
+    .kpi .label { font-size: 10px; font-weight: 700; text-transform: uppercase; color: #71717a; }
+    .kpi .val { font-size: 16px; font-weight: 900; margin-top: 4px; }
+    .kpi .hint { font-size: 10px; color: #71717a; margin-top: 2px; }
+    .kpi.net { background: #ecfdf5; border-color: #a7f3d0; }
+    .kpi.net .val { color: #047857; }
+    h2 { font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.4px; margin: 18px 0 8px; padding-left: 8px; border-left: 3px solid #f59e0b; }
+    table { width: 100%; border-collapse: collapse; font-size: 11px; }
+    th, td { border-bottom: 1px solid #e4e4e7; padding: 6px 7px; text-align: left; vertical-align: top; }
+    thead th { background: #f4f4f5; font-size: 9.5px; text-transform: uppercase; color: #52525b; }
+    tfoot td { background: #fafafa; border-top: 2px solid #d4d4d8; font-weight: 800; }
+    .num { text-align: right; white-space: nowrap; }
+    .sub { font-size: 9.5px; color: #71717a; margin-top: 1px; }
+    .pos { color: #047857; }
+    .neg { color: #be123c; font-weight: 700; }
+    .empty { text-align: center; color: #71717a; font-style: italic; padding: 14px; }
+    .footer { margin-top: 20px; padding-top: 10px; border-top: 1px solid #e4e4e7; font-size: 10px; color: #71717a; display: flex; justify-content: space-between; }
+    @media print { body { background: #fff; padding: 0; } .toolbar { display: none !important; } .sheet { box-shadow: none; padding: 0; max-width: none; } }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <span>Fluxo de Caixa Mensal por Barbeiro (${escapeHtml(monthLabel)})</span>
+    <div>
+      <button class="btn btn-primary" onclick="window.print()">Salvar em PDF / Imprimir</button>
+      <button class="btn btn-secondary" onclick="window.close()">Fechar</button>
+    </div>
+  </div>
+  <div class="sheet">
+    <div class="header">
+      <div>
+        <h1>${escapeHtml(tenant.name)} — Fluxo de Caixa Mensal por Barbeiro</h1>
+        <p>Consolidado de turnos, entradas por meio de pagamento, comissões e conferência de gaveta</p>
+      </div>
+      <div style="text-align:right;font-size:11px;color:#52525b;">
+        <div class="badge">${escapeHtml(monthLabel)}</div>
+        <div style="margin-top:4px;">Emitido em: ${escapeHtml(generatedAt)}</div>
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="label">Total Movimentado (Caixa)</div>
+        <div class="val">${formatBRL(monthlyCashFlowTotals.totalSales)}</div>
+        <div class="hint">${monthlyCashFlowTotals.sessionsCount} turno(s) • ${monthlyCashFlowTotals.movementsCount} lanç.</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Pix / Cartão / Dinheiro</div>
+        <div class="val" style="font-size:13px;">${formatBRL(monthlyCashFlowTotals.totalPix)} / ${formatBRL(monthlyCashFlowTotals.totalCard)}</div>
+        <div class="hint">Dinheiro: ${formatBRL(monthlyCashFlowTotals.totalCash)}</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Suprimentos / Sangrias</div>
+        <div class="val" style="font-size:13px;">+${formatBRL(monthlyCashFlowTotals.totalSuprimentos)} / -${formatBRL(monthlyCashFlowTotals.totalSangrias)}</div>
+        <div class="hint">Ajustes manuais de gaveta</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Comissões no Caixa</div>
+        <div class="val">${formatBRL(monthlyCashFlowTotals.barberCommission)}</div>
+        <div class="hint">Repasse acumulado aos barbeiros</div>
+      </div>
+      <div class="kpi net">
+        <div class="label">Líquido Barbearia (Caixa)</div>
+        <div class="val">${formatBRL(monthlyCashFlowTotals.houseNet)}</div>
+        <div class="hint">Dif. gavetas: ${monthlyCashFlowTotals.cashDifference === 0 ? 'Batido (R$ 0,00)' : formatBRL(monthlyCashFlowTotals.cashDifference)}</div>
+      </div>
+    </div>
+
+    <h2>Consolidado Mensal por Barbeiro</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Barbeiro</th>
+          <th class="num">Turnos</th>
+          <th class="num">Serviços</th>
+          <th class="num">Produtos</th>
+          <th class="num">Total Caixa</th>
+          <th class="num">Pix</th>
+          <th class="num">Cartão</th>
+          <th class="num">Dinheiro</th>
+          <th class="num">Supr. / Sangr.</th>
+          <th class="num">Comissão</th>
+          <th class="num">Líquido Casa</th>
+          <th class="num">Dif. Gaveta</th>
+        </tr>
+      </thead>
+      <tbody>${barberRowsHtml}</tbody>
+      <tfoot>
+        <tr>
+          <td>TOTAL GERAL</td>
+          <td class="num">${monthlyCashFlowTotals.sessionsCount}</td>
+          <td class="num">${formatBRL(monthlyCashFlowTotals.totalServices)}</td>
+          <td class="num">${formatBRL(monthlyCashFlowTotals.totalProducts)}</td>
+          <td class="num">${formatBRL(monthlyCashFlowTotals.totalSales)}</td>
+          <td class="num">${formatBRL(monthlyCashFlowTotals.totalPix)}</td>
+          <td class="num">${formatBRL(monthlyCashFlowTotals.totalCard)}</td>
+          <td class="num">${formatBRL(monthlyCashFlowTotals.totalCash)}</td>
+          <td class="num">+${formatBRL(monthlyCashFlowTotals.totalSuprimentos)} / -${formatBRL(monthlyCashFlowTotals.totalSangrias)}</td>
+          <td class="num">${formatBRL(monthlyCashFlowTotals.barberCommission)}</td>
+          <td class="num pos">${formatBRL(monthlyCashFlowTotals.houseNet)}</td>
+          <td class="num">${monthlyCashFlowTotals.cashDifference === 0 ? 'Batido' : formatBRL(monthlyCashFlowTotals.cashDifference)}</td>
+        </tr>
+      </tfoot>
+    </table>
+
+    <h2>Sessões / Turnos Registrados no Mês (${monthCashSessions.length})</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Data</th>
+          <th>Barbeiro</th>
+          <th>Turno</th>
+          <th>Status</th>
+          <th class="num">Faturado</th>
+          <th class="num">Pix / Cartão / Dinheiro</th>
+          <th class="num">Comissão</th>
+          <th class="num">Conferência</th>
+        </tr>
+      </thead>
+      <tbody>${sessionsRowsHtml}</tbody>
+    </table>
+
+    <div class="footer">
+      <span>${escapeHtml(tenant.name)} • Fluxo de Caixa Mensal ${escapeHtml(selectedMonth)}</span>
+      <span>Gerado em ${escapeHtml(generatedAt)}</span>
+    </div>
+  </div>
+</body>
+</html>`;
+
+    const win = window.open('', '_blank', 'width=1180,height=800');
+    if (win) {
+      win.document.open();
+      win.document.write(html);
+      win.document.close();
+      setTimeout(() => {
+        try {
+          win.focus();
+          win.print();
+        } catch (_) {}
+      }, 350);
+    } else {
+      notify('Libere pop-ups no navegador para exportar o Fluxo de Caixa Mensal em PDF.');
+    }
+  };
+
+  // Exportação Mensal em CSV (compatível com Excel PT-BR)
+  const handleExportMonthlyCashFlowCsv = () => {
+    const fmt = (v) => Number(v || 0).toFixed(2).replace('.', ',');
+    const headers = [
+      'Competência',
+      'Barbeiro',
+      'Turnos',
+      'Lançamentos',
+      'Serviços (R$)',
+      'Produtos (R$)',
+      'Total Caixa (R$)',
+      'Pix (R$)',
+      'Cartão (R$)',
+      'Dinheiro (R$)',
+      'Suprimentos (R$)',
+      'Sangrias (R$)',
+      'Comissão Barbeiro (R$)',
+      'Líquido Barbearia (R$)',
+      'Diferença Gaveta (R$)',
+    ];
+
+    const rows = monthlyBarberCashFlow.map((b) => [
+      selectedMonth,
+      `"${String(b.name || '').replace(/"/g, '""')}"`,
+      b.sessionsCount,
+      b.movementsCount,
+      fmt(b.totalServices),
+      fmt(b.totalProducts),
+      fmt(b.totalSales),
+      fmt(b.totalPix),
+      fmt(b.totalCard),
+      fmt(b.totalCash),
+      fmt(b.totalSuprimentos),
+      fmt(b.totalSangrias),
+      fmt(b.barberCommission),
+      fmt(b.houseNet),
+      fmt(b.cashDifference),
+    ]);
+
+    rows.push([
+      selectedMonth,
+      '"TOTAL GERAL"',
+      monthlyCashFlowTotals.sessionsCount,
+      monthlyCashFlowTotals.movementsCount,
+      fmt(monthlyCashFlowTotals.totalServices),
+      fmt(monthlyCashFlowTotals.totalProducts),
+      fmt(monthlyCashFlowTotals.totalSales),
+      fmt(monthlyCashFlowTotals.totalPix),
+      fmt(monthlyCashFlowTotals.totalCard),
+      fmt(monthlyCashFlowTotals.totalCash),
+      fmt(monthlyCashFlowTotals.totalSuprimentos),
+      fmt(monthlyCashFlowTotals.totalSangrias),
+      fmt(monthlyCashFlowTotals.barberCommission),
+      fmt(monthlyCashFlowTotals.houseNet),
+      fmt(monthlyCashFlowTotals.cashDifference),
+    ]);
+
+    const csvContent =
+      '\uFEFF' + [headers.join(';'), ...rows.map((r) => r.join(';'))].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `fluxo-caixa-mensal-${tenant.slug || 'barbearia'}-${selectedMonth}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    notify(`Planilha mensal (${selectedMonth}) exportada em CSV!`);
+  };
+
   const handleExportMonthlyFinancePdf = () => {
     const escapeHtml = (str) =>
       String(str ?? '')
@@ -4939,6 +5411,25 @@ function OwnerDashboardShell({
             )
             .join('')
         : `<tr><td colspan="5" class="empty">Nenhum barbeiro cadastrado.</td></tr>`;
+
+    const cashFlowBarberRowsHtml =
+      monthlyBarberCashFlow.length > 0
+        ? monthlyBarberCashFlow
+            .map(
+              (b) => `
+        <tr>
+          <td><strong>${escapeHtml(b.name)}</strong><div class="sub">${b.sessionsCount} turno(s) • ${b.movementsCount} lanç.</div></td>
+          <td class="num">${formatBRL(b.totalPix)}</td>
+          <td class="num">${formatBRL(b.totalCard)}</td>
+          <td class="num">${formatBRL(b.totalCash)}</td>
+          <td class="num">+${formatBRL(b.totalSuprimentos)} / -${formatBRL(b.totalSangrias)}</td>
+          <td class="num"><strong>${formatBRL(b.totalSales)}</strong></td>
+          <td class="num">${formatBRL(b.barberCommission)}</td>
+          <td class="num"><strong>${formatBRL(b.houseNet)}</strong></td>
+        </tr>`
+            )
+            .join('')
+        : `<tr><td colspan="8" class="empty">Nenhuma movimentação de caixa registrada neste mês.</td></tr>`;
 
     const expenseRowsHtml =
       monthExpenses.length > 0
@@ -5267,6 +5758,39 @@ function OwnerDashboardShell({
           <tr>
             <td colspan="4"><strong>Total de Comissões da Equipe</strong></td>
             <td class="num"><strong>${formatBRL(totalCommissions)}</strong></td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+
+    <div class="section">
+      <h2>Fluxo de Caixa Mensal por Barbeiro (${monthlyCashFlowTotals.sessionsCount} turno(s))</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Profissional</th>
+            <th class="num">Pix</th>
+            <th class="num">Cartão</th>
+            <th class="num">Dinheiro</th>
+            <th class="num">Supr. / Sangr.</th>
+            <th class="num">Total Caixa</th>
+            <th class="num">Comissão</th>
+            <th class="num">Líquido Casa</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${cashFlowBarberRowsHtml}
+        </tbody>
+        <tfoot>
+          <tr>
+            <td><strong>Total Geral do Caixa</strong></td>
+            <td class="num"><strong>${formatBRL(monthlyCashFlowTotals.totalPix)}</strong></td>
+            <td class="num"><strong>${formatBRL(monthlyCashFlowTotals.totalCard)}</strong></td>
+            <td class="num"><strong>${formatBRL(monthlyCashFlowTotals.totalCash)}</strong></td>
+            <td class="num"><strong>+${formatBRL(monthlyCashFlowTotals.totalSuprimentos)} / -${formatBRL(monthlyCashFlowTotals.totalSangrias)}</strong></td>
+            <td class="num"><strong>${formatBRL(monthlyCashFlowTotals.totalSales)}</strong></td>
+            <td class="num"><strong>${formatBRL(monthlyCashFlowTotals.barberCommission)}</strong></td>
+            <td class="num"><strong>${formatBRL(monthlyCashFlowTotals.houseNet)}</strong></td>
           </tr>
         </tfoot>
       </table>
@@ -6204,14 +6728,40 @@ function OwnerDashboardShell({
                 </p>
               </div>
 
-              <button
-                type="button"
-                onClick={handleOpenCashSessionModal}
-                disabled={cashActionLoading}
-                className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-zinc-950 text-xs font-black inline-flex items-center gap-1.5 transition shadow-lg shadow-amber-500/20"
-              >
-                <Plus className="w-4 h-4" /> Abrir Nova Sessão
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {isManager && (
+                  <>
+                    <input
+                      type="month"
+                      value={selectedMonth}
+                      onChange={(e) => setSelectedMonth(e.target.value)}
+                      className="px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-bold text-white focus:border-amber-500 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleExportMonthlyCashFlowPdf}
+                      className="px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-amber-500/40 hover:bg-amber-500/15 text-amber-400 text-xs font-black inline-flex items-center gap-1.5 transition"
+                    >
+                      <Printer className="w-3.5 h-3.5" /> Exportar Mensal PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExportMonthlyCashFlowCsv}
+                      className="px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-emerald-500/40 hover:bg-emerald-500/15 text-emerald-400 text-xs font-black inline-flex items-center gap-1.5 transition"
+                    >
+                      <ArrowDownCircle className="w-3.5 h-3.5" /> CSV
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={handleOpenCashSessionModal}
+                  disabled={cashActionLoading}
+                  className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-zinc-950 text-xs font-black inline-flex items-center gap-1.5 transition shadow-lg shadow-amber-500/20"
+                >
+                  <Plus className="w-4 h-4" /> Abrir Nova Sessão
+                </button>
+              </div>
             </div>
 
             {openCashSessions.length === 0 ? (
@@ -7383,13 +7933,14 @@ function OwnerDashboardShell({
       {/* ABA FINANCEIRO */}
       {activeTab === 'financeiro' && isManager && modFinanceiro && (
         <div className="space-y-6">
+          {/* Cabeçalho do Financeiro Mensal com Exportações */}
           <div className="flex flex-wrap items-center justify-between gap-3 bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-5">
             <div>
               <h2 className="font-black text-base text-white flex items-center gap-2">
                 <BarChart3 className="w-4 h-4 text-amber-400" /> Fechamento e Rendimento Mensal
               </h2>
               <p className="text-xs text-zinc-400 mt-0.5">
-                Visão consolidada de entradas, repasse de equipe e custos operacionais
+                Visão executiva de receitas, fluxo de caixa por barbeiro, comissões e despesas
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -7398,47 +7949,481 @@ function OwnerDashboardShell({
                 type="month"
                 value={selectedMonth}
                 onChange={(e) => setSelectedMonth(e.target.value)}
-                className="px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-bold text-white"
+                className="px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-bold text-white focus:border-amber-500 focus:outline-none"
               />
               <button
                 type="button"
                 onClick={handleExportMonthlyFinancePdf}
                 className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-black text-xs flex items-center gap-1.5 shadow-lg shadow-amber-500/20 transition"
               >
-                <FileText className="w-3.5 h-3.5" /> Exportar PDF
+                <FileText className="w-3.5 h-3.5" /> Exportar DRE PDF
+              </button>
+              <button
+                type="button"
+                onClick={handleExportMonthlyCashFlowPdf}
+                className="px-3.5 py-2 rounded-xl bg-zinc-950 border border-amber-500/40 hover:bg-amber-500/15 text-amber-400 font-black text-xs flex items-center gap-1.5 transition"
+              >
+                <Printer className="w-3.5 h-3.5" /> Fluxo Mensal PDF
+              </button>
+              <button
+                type="button"
+                onClick={handleExportMonthlyCashFlowCsv}
+                className="px-3.5 py-2 rounded-xl bg-zinc-950 border border-emerald-500/40 hover:bg-emerald-500/15 text-emerald-400 font-black text-xs flex items-center gap-1.5 transition"
+              >
+                <ArrowDownCircle className="w-3.5 h-3.5" /> Exportar CSV
               </button>
             </div>
           </div>
 
-          <div className="bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-6">
-            <h3 className="font-bold text-xs uppercase tracking-wider text-zinc-400 mb-5">
-              Comparativo Financeiro ({selectedMonth})
-            </h3>
-            <div className="space-y-4">
-              {[
-                { label: 'Faturamento Bruto (Serviços + Produtos)', value: grossRevenue, color: 'bg-amber-400', text: 'text-white' },
-                { label: 'Comissões da Equipe', value: totalCommissions, color: 'bg-amber-600', text: 'text-amber-400' },
-                { label: 'Despesas Operacionais', value: totalExpenses, color: 'bg-rose-500', text: 'text-rose-400' },
-                { label: 'Rendimento Líquido da Barbearia', value: Math.max(0, netProfit), color: 'bg-emerald-400', text: 'text-emerald-400' },
-              ].map((bar) => (
-                <div key={bar.label}>
-                  <div className="flex justify-between text-xs mb-1.5">
-                    <span className="text-zinc-300 font-semibold">{bar.label}</span>
-                    <span className={`font-black ${bar.text}`}>R$ {bar.value.toFixed(2)}</span>
-                  </div>
-                  <div className="w-full h-2.5 rounded-full bg-zinc-950 overflow-hidden border border-zinc-800/80">
-                    <div
-                      className={`h-full rounded-full ${bar.color} transition-all duration-500`}
-                      style={{ width: `${Math.min(100, (bar.value / maxChartVal) * 100)}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
+          {/* ================= COMPARATIVO FINANCEIRO VISUAL (UPGRADE) ================= */}
+          <div className="bg-gradient-to-br from-zinc-900/95 via-zinc-900/85 to-zinc-950 backdrop-blur border border-zinc-800 rounded-3xl p-6 space-y-6 shadow-2xl relative overflow-hidden">
+            <div className="pointer-events-none absolute -right-16 -top-16 w-56 h-56 rounded-full bg-amber-500/10 blur-3xl" />
+
+            <div className="flex flex-wrap items-center justify-between gap-3 relative z-10">
+              <div>
+                <h3 className="font-black text-sm uppercase tracking-wider text-white flex items-center gap-2">
+                  <TrendingUp className="w-4 h-4 text-amber-400" />
+                  Comparativo Financeiro ({selectedMonth})
+                </h3>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  Distribuição do faturamento bruto entre repasses, custos e margem líquida da casa
+                </p>
+              </div>
+              <span
+                className={`px-3.5 py-1.5 rounded-full text-xs font-black border ${
+                  netProfit >= 0
+                    ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-400'
+                    : 'bg-rose-500/15 border-rose-500/35 text-rose-400'
+                }`}
+              >
+                Margem Líquida: {profitMarginPct.toFixed(1)}%
+              </span>
             </div>
-            <p className="text-[11px] text-zinc-500 mt-4 pt-3 border-t border-zinc-800/80">
-              Agenda futura prevista no mês: <strong className="text-zinc-300">+ R$ {projectedRevenue.toFixed(2)}</strong> ({monthScheduledApts.length} horários aguardando conclusão)
-            </p>
+
+            {/* 4 Cards Executivos */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 relative z-10">
+              <div className="p-4 rounded-2xl bg-zinc-950/90 border border-amber-500/30 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase text-amber-400">Faturamento Bruto</span>
+                  <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 text-[10px] font-black">100%</span>
+                </div>
+                <p className="text-2xl font-black text-white">R$ {grossRevenue.toFixed(2)}</p>
+                <div className="w-full h-1.5 rounded-full bg-zinc-900 overflow-hidden flex">
+                  <div
+                    className="h-full bg-amber-400"
+                    style={{ width: `${servicesSharePct}%` }}
+                    title={`Serviços: R$ ${servicesRevenue.toFixed(2)}`}
+                  />
+                  <div
+                    className="h-full bg-sky-400"
+                    style={{ width: `${productsSharePct}%` }}
+                    title={`Produtos: R$ ${productsRevenue.toFixed(2)}`}
+                  />
+                </div>
+                <p className="text-[11px] text-zinc-400">
+                  Serv. <strong className="text-zinc-200">R$ {servicesRevenue.toFixed(0)}</strong> • Prod.{' '}
+                  <strong className="text-sky-400">R$ {productsRevenue.toFixed(0)}</strong>
+                </p>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-zinc-950/90 border border-orange-500/25 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase text-orange-400">Comissões Equipe</span>
+                  <span className="px-2 py-0.5 rounded-md bg-orange-500/15 text-orange-300 text-[10px] font-black">
+                    {commissionsSharePct.toFixed(1)}%
+                  </span>
+                </div>
+                <p className="text-2xl font-black text-orange-300">R$ {totalCommissions.toFixed(2)}</p>
+                <div className="w-full h-1.5 rounded-full bg-zinc-900 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-amber-500 to-orange-500 transition-all duration-500"
+                    style={{ width: `${Math.min(100, commissionsSharePct)}%` }}
+                  />
+                </div>
+                <p className="text-[11px] text-zinc-500">
+                  {barberCommissions.length} profissional(is) na equipe
+                </p>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-zinc-950/90 border border-rose-500/25 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase text-rose-400">Despesas Operacionais</span>
+                  <span className="px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-300 text-[10px] font-black">
+                    {expensesSharePct.toFixed(1)}%
+                  </span>
+                </div>
+                <p className="text-2xl font-black text-rose-400">R$ {totalExpenses.toFixed(2)}</p>
+                <div className="w-full h-1.5 rounded-full bg-zinc-900 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-rose-600 to-rose-400 transition-all duration-500"
+                    style={{ width: `${Math.min(100, expensesSharePct)}%` }}
+                  />
+                </div>
+                <p className="text-[11px] text-zinc-500">
+                  {monthExpenses.length} despesa(s) lançada(s) no mês
+                </p>
+              </div>
+
+              <div
+                className={`p-4 rounded-2xl bg-zinc-950/90 border space-y-2 ${
+                  netProfit >= 0 ? 'border-emerald-500/35' : 'border-rose-500/40'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span
+                    className={`text-[11px] font-bold uppercase ${
+                      netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                    }`}
+                  >
+                    Rendimento Líquido
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
+                      netProfit >= 0
+                        ? 'bg-emerald-500/15 text-emerald-300'
+                        : 'bg-rose-500/15 text-rose-300'
+                    }`}
+                  >
+                    {profitMarginPct.toFixed(1)}%
+                  </span>
+                </div>
+                <p
+                  className={`text-2xl font-black ${
+                    netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
+                >
+                  R$ {netProfit.toFixed(2)}
+                </p>
+                <div className="w-full h-1.5 rounded-full bg-zinc-900 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-500 ${
+                      netProfit >= 0
+                        ? 'bg-gradient-to-r from-emerald-500 to-emerald-300'
+                        : 'bg-rose-500'
+                    }`}
+                    style={{ width: `${Math.min(100, Math.abs(profitMarginPct))}%` }}
+                  />
+                </div>
+                <p className="text-[11px] text-zinc-500">
+                  {netProfit >= 0 ? 'resultado positivo da barbearia' : 'custos superam receita no mês'}
+                </p>
+              </div>
+            </div>
+
+            {/* Barra Composta de Destino de Cada R$ 1,00 Faturado */}
+            <div className="p-4 rounded-2xl bg-zinc-950/90 border border-zinc-800/90 space-y-3 relative z-10">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-black text-zinc-200">
+                  Para onde foi o Faturamento Bruto
+                </span>
+                <div className="flex flex-wrap items-center gap-3 text-[11px] font-bold">
+                  <span className="inline-flex items-center gap-1.5 text-orange-300">
+                    <span className="w-2.5 h-2.5 rounded-sm bg-orange-500" />
+                    Comissões ({commissionsSharePct.toFixed(1)}%)
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-rose-400">
+                    <span className="w-2.5 h-2.5 rounded-sm bg-rose-500" />
+                    Despesas ({expensesSharePct.toFixed(1)}%)
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-emerald-400">
+                    <span className="w-2.5 h-2.5 rounded-sm bg-emerald-400" />
+                    Lucro Líquido ({netSharePct.toFixed(1)}%)
+                  </span>
+                </div>
+              </div>
+
+              <div className="w-full h-4 rounded-full bg-zinc-900 overflow-hidden flex border border-zinc-800">
+                {grossRevenue > 0 ? (
+                  <>
+                    <div
+                      className="h-full bg-gradient-to-r from-amber-500 to-orange-500 transition-all duration-500"
+                      style={{ width: `${Math.min(100, commissionsSharePct)}%` }}
+                      title={`Comissões: R$ ${totalCommissions.toFixed(2)}`}
+                    />
+                    <div
+                      className="h-full bg-gradient-to-r from-rose-600 to-rose-400 transition-all duration-500"
+                      style={{ width: `${Math.min(100, expensesSharePct)}%` }}
+                      title={`Despesas: R$ ${totalExpenses.toFixed(2)}`}
+                    />
+                    {netProfit > 0 && (
+                      <div
+                        className="h-full bg-gradient-to-r from-emerald-500 to-emerald-300 transition-all duration-500"
+                        style={{ width: `${Math.min(100, netSharePct)}%` }}
+                        title={`Lucro Líquido: R$ ${netProfit.toFixed(2)}`}
+                      />
+                    )}
+                  </>
+                ) : (
+                  <div className="w-full h-full bg-zinc-900" />
+                )}
+              </div>
+
+              {/* Comparativo Horizontal com Projeção da Agenda */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-zinc-900">
+                <div className="flex items-center justify-between text-xs bg-zinc-900/70 rounded-xl px-3.5 py-2.5 border border-zinc-800/80">
+                  <span className="text-zinc-400">Agenda futura prevista no mês</span>
+                  <span className="font-black text-amber-400">
+                    + R$ {projectedRevenue.toFixed(2)}{' '}
+                    <span className="text-[10px] font-semibold text-zinc-500">
+                      ({monthScheduledApts.length} agend.)
+                    </span>
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs bg-zinc-900/70 rounded-xl px-3.5 py-2.5 border border-zinc-800/80">
+                  <span className="text-zinc-400">Potencial total do mês (Realizado + Previsto)</span>
+                  <span className="font-black text-white">
+                    R$ {(grossRevenue + projectedRevenue).toFixed(2)}
+                  </span>
+                </div>
+              </div>
+            </div>
           </div>
+
+          {/* ================= FLUXO DE CAIXA MENSAL POR BARBEIRO ================= */}
+          {modFluxoCaixa && (
+            <div className="bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-6 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-black text-sm text-white flex items-center gap-2">
+                    <Wallet className="w-4 h-4 text-amber-400" />
+                    Fluxo de Caixa Mensal por Barbeiro ({selectedMonth})
+                  </h3>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    Consolidado de todos os turnos abertos/fechados no mês com entradas por pagamento, comissão e conferência de gaveta
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleExportMonthlyCashFlowPdf}
+                    className="px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-400 hover:bg-amber-500/25 text-xs font-black inline-flex items-center gap-1.5 transition"
+                  >
+                    <Printer className="w-3.5 h-3.5" /> Exportar PDF Mensal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportMonthlyCashFlowCsv}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 hover:bg-emerald-500/25 text-xs font-black inline-flex items-center gap-1.5 transition"
+                  >
+                    <ArrowDownCircle className="w-3.5 h-3.5" /> CSV
+                  </button>
+                </div>
+              </div>
+
+              {/* Resumo Rápido do Caixa Mensal */}
+              <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+                <div className="p-3.5 rounded-2xl bg-zinc-950/90 border border-zinc-800">
+                  <p className="text-[11px] text-zinc-400">Movimentado no Caixa</p>
+                  <p className="text-lg font-black text-white mt-0.5">
+                    R$ {monthlyCashFlowTotals.totalSales.toFixed(2)}
+                  </p>
+                  <p className="text-[10px] text-zinc-500">
+                    {monthlyCashFlowTotals.sessionsCount} turno(s) • {monthlyCashFlowTotals.movementsCount} lanç.
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-2xl bg-zinc-950/90 border border-zinc-800">
+                  <p className="text-[11px] text-emerald-400">Pix / Cartão / Dinheiro</p>
+                  <p className="text-xs font-black text-white mt-1.5 leading-snug">
+                    Pix R$ {monthlyCashFlowTotals.totalPix.toFixed(0)} • Cart. R$ {monthlyCashFlowTotals.totalCard.toFixed(0)}
+                  </p>
+                  <p className="text-[11px] text-amber-400 font-bold mt-0.5">
+                    Espécie: R$ {monthlyCashFlowTotals.totalCash.toFixed(2)}
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-2xl bg-zinc-950/90 border border-zinc-800">
+                  <p className="text-[11px] text-zinc-400">Suprimentos / Sangrias</p>
+                  <p className="text-xs font-black text-emerald-400 mt-1">
+                    + R$ {monthlyCashFlowTotals.totalSuprimentos.toFixed(2)}
+                  </p>
+                  <p className="text-xs font-black text-rose-400">
+                    - R$ {monthlyCashFlowTotals.totalSangrias.toFixed(2)}
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-2xl bg-zinc-950/90 border border-amber-500/25">
+                  <p className="text-[11px] text-amber-400">Comissões no Caixa</p>
+                  <p className="text-lg font-black text-amber-300 mt-0.5">
+                    R$ {monthlyCashFlowTotals.barberCommission.toFixed(2)}
+                  </p>
+                  <p className="text-[10px] text-zinc-500">serviços + produtos no turno</p>
+                </div>
+
+                <div className="p-3.5 rounded-2xl bg-zinc-950/90 border border-emerald-500/30">
+                  <p className="text-[11px] text-emerald-400">Líquido Casa (Caixa)</p>
+                  <p className="text-lg font-black text-emerald-400 mt-0.5">
+                    R$ {monthlyCashFlowTotals.houseNet.toFixed(2)}
+                  </p>
+                  <p className="text-[10px] text-zinc-500">
+                    Gavetas:{' '}
+                    {monthlyCashFlowTotals.cashDifference === 0
+                      ? 'Batidas (R$ 0,00)'
+                      : `${monthlyCashFlowTotals.cashDifference > 0 ? '+' : ''}R$ ${monthlyCashFlowTotals.cashDifference.toFixed(2)}`}
+                  </p>
+                </div>
+              </div>
+
+              {/* Comparativo Visual de Participação no Caixa por Barbeiro */}
+              {monthlyBarberCashFlow.length > 0 && monthlyCashFlowTotals.totalSales > 0 && (
+                <div className="p-4 rounded-2xl bg-zinc-950/80 border border-zinc-800 space-y-2.5">
+                  <p className="text-[11px] font-black uppercase tracking-wider text-zinc-400">
+                    Ranking de Fluxo de Caixa por Barbeiro
+                  </p>
+                  {monthlyBarberCashFlow.map((b) => {
+                    const share =
+                      monthlyCashFlowTotals.totalSales > 0
+                        ? (b.totalSales / monthlyCashFlowTotals.totalSales) * 100
+                        : 0;
+                    return (
+                      <div key={b.id} className="space-y-1">
+                        <div className="flex flex-wrap justify-between gap-2 text-xs">
+                          <span className="font-bold text-white">
+                            {b.name}{' '}
+                            <span className="text-[11px] font-normal text-zinc-500">
+                              ({b.sessionsCount} turno{b.sessionsCount === 1 ? '' : 's'})
+                            </span>
+                          </span>
+                          <span className="text-zinc-300">
+                            <strong className="text-amber-400">R$ {b.totalSales.toFixed(2)}</strong>{' '}
+                            <span className="text-zinc-500">({share.toFixed(1)}%)</span> • Casa:{' '}
+                            <strong className="text-emerald-400">R$ {b.houseNet.toFixed(2)}</strong>
+                          </span>
+                        </div>
+                        <div className="w-full h-2 rounded-full bg-zinc-900 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-amber-500 via-amber-400 to-emerald-400 transition-all duration-500"
+                            style={{ width: `${Math.min(100, (b.totalSales / maxBarberCashSales) * 100)}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Tabela Detalhada por Barbeiro */}
+              {monthlyBarberCashFlow.length === 0 ? (
+                <p className="text-xs text-zinc-500 py-6 text-center border border-dashed border-zinc-800 rounded-2xl">
+                  Nenhum barbeiro cadastrado para consolidar fluxo de caixa.
+                </p>
+              ) : (
+                <div className="overflow-x-auto border border-zinc-800 rounded-2xl">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-zinc-950 border-b border-zinc-800 text-zinc-400 uppercase text-[10px]">
+                      <tr>
+                        <th className="py-3 px-4">Barbeiro</th>
+                        <th className="py-3 px-3 text-right">Turnos</th>
+                        <th className="py-3 px-3 text-right">Pix</th>
+                        <th className="py-3 px-3 text-right">Cartão</th>
+                        <th className="py-3 px-3 text-right">Dinheiro</th>
+                        <th className="py-3 px-3 text-right">Supr. / Sangr.</th>
+                        <th className="py-3 px-3 text-right">Total Caixa</th>
+                        <th className="py-3 px-3 text-right">Comissão</th>
+                        <th className="py-3 px-3 text-right">Líquido Casa</th>
+                        <th className="py-3 px-4 text-right">Dif. Gaveta</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-zinc-800/80 bg-zinc-950/60">
+                      {monthlyBarberCashFlow.map((b) => (
+                        <tr key={b.id} className="hover:bg-zinc-900/50">
+                          <td className="py-3 px-4">
+                            <p className="font-bold text-white">{b.name}</p>
+                            <p className="text-[10px] text-zinc-500">
+                              Serv. R$ {b.totalServices.toFixed(0)} • Prod. R$ {b.totalProducts.toFixed(0)}
+                            </p>
+                          </td>
+                          <td className="py-3 px-3 text-right text-zinc-300 whitespace-nowrap">
+                            <span className="font-bold text-white">{b.sessionsCount}</span>
+                            {b.openSessionsCount > 0 && (
+                              <span className="ml-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[9px] font-black">
+                                {b.openSessionsCount} ab.
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 text-right text-emerald-400 whitespace-nowrap">
+                            R$ {b.totalPix.toFixed(2)}
+                          </td>
+                          <td className="py-3 px-3 text-right text-sky-400 whitespace-nowrap">
+                            R$ {b.totalCard.toFixed(2)}
+                          </td>
+                          <td className="py-3 px-3 text-right text-amber-300 whitespace-nowrap">
+                            R$ {b.totalCash.toFixed(2)}
+                          </td>
+                          <td className="py-3 px-3 text-right whitespace-nowrap">
+                            <span className="text-emerald-400">+{b.totalSuprimentos.toFixed(0)}</span>
+                            <span className="text-zinc-600"> / </span>
+                            <span className="text-rose-400">-{b.totalSangrias.toFixed(0)}</span>
+                          </td>
+                          <td className="py-3 px-3 text-right font-black text-white whitespace-nowrap">
+                            R$ {b.totalSales.toFixed(2)}
+                          </td>
+                          <td className="py-3 px-3 text-right font-bold text-amber-400 whitespace-nowrap">
+                            R$ {b.barberCommission.toFixed(2)}
+                          </td>
+                          <td className="py-3 px-3 text-right font-black text-emerald-400 whitespace-nowrap">
+                            R$ {b.houseNet.toFixed(2)}
+                          </td>
+                          <td className="py-3 px-4 text-right font-black whitespace-nowrap">
+                            {b.closedSessionsCount === 0 ? (
+                              <span className="text-zinc-500">—</span>
+                            ) : b.cashDifference === 0 ? (
+                              <span className="text-emerald-400">Batido</span>
+                            ) : b.cashDifference > 0 ? (
+                              <span className="text-sky-400">+R$ {b.cashDifference.toFixed(2)}</span>
+                            ) : (
+                              <span className="text-rose-400">-R$ {Math.abs(b.cashDifference).toFixed(2)}</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot className="bg-zinc-950 border-t-2 border-zinc-800 text-xs font-black">
+                      <tr>
+                        <td className="py-3 px-4 text-white">TOTAL DO MÊS</td>
+                        <td className="py-3 px-3 text-right text-white">{monthlyCashFlowTotals.sessionsCount}</td>
+                        <td className="py-3 px-3 text-right text-emerald-400 whitespace-nowrap">
+                          R$ {monthlyCashFlowTotals.totalPix.toFixed(2)}
+                        </td>
+                        <td className="py-3 px-3 text-right text-sky-400 whitespace-nowrap">
+                          R$ {monthlyCashFlowTotals.totalCard.toFixed(2)}
+                        </td>
+                        <td className="py-3 px-3 text-right text-amber-300 whitespace-nowrap">
+                          R$ {monthlyCashFlowTotals.totalCash.toFixed(2)}
+                        </td>
+                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                          <span className="text-emerald-400">+{monthlyCashFlowTotals.totalSuprimentos.toFixed(0)}</span>
+                          <span className="text-zinc-600"> / </span>
+                          <span className="text-rose-400">-{monthlyCashFlowTotals.totalSangrias.toFixed(0)}</span>
+                        </td>
+                        <td className="py-3 px-3 text-right text-white whitespace-nowrap">
+                          R$ {monthlyCashFlowTotals.totalSales.toFixed(2)}
+                        </td>
+                        <td className="py-3 px-3 text-right text-amber-400 whitespace-nowrap">
+                          R$ {monthlyCashFlowTotals.barberCommission.toFixed(2)}
+                        </td>
+                        <td className="py-3 px-3 text-right text-emerald-400 whitespace-nowrap">
+                          R$ {monthlyCashFlowTotals.houseNet.toFixed(2)}
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          {monthlyCashFlowTotals.closedSessionsCount === 0 ? (
+                            <span className="text-zinc-500">—</span>
+                          ) : monthlyCashFlowTotals.cashDifference === 0 ? (
+                            <span className="text-emerald-400">Batido</span>
+                          ) : monthlyCashFlowTotals.cashDifference > 0 ? (
+                            <span className="text-sky-400">+R$ {monthlyCashFlowTotals.cashDifference.toFixed(2)}</span>
+                          ) : (
+                            <span className="text-rose-400">-R$ {Math.abs(monthlyCashFlowTotals.cashDifference).toFixed(2)}</span>
+                          )}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Faturamento por Forma de Pagamento */}
           <div className="bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-6 space-y-4">
