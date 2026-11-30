@@ -131,6 +131,41 @@ const getPaymentMethodInfo = (methodId) =>
   EXTRA_PAYMENT_METHODS[methodId] ||
   PAYMENT_METHODS[0];
 
+/* ============================================================================
+   HELPERS DE FUSO HORÁRIO LOCAL (BUG DAS 21H UTC) E CÁLCULO SERVIÇO X PRODUTO
+   ============================================================================ */
+const getLocalTodayStr = (dateObj = new Date()) => {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
+const getLocalCurrentMonth = (dateObj = new Date()) => {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+};
+
+const getAppointmentProductsTotal = (apt) => {
+  const items = Array.isArray(apt?.selected_products) ? apt.selected_products : [];
+  return items.reduce((sum, item) => {
+    const qty = Math.max(0, Number(item?.quantity || 0));
+    const unit = Number(item?.unit_price ?? item?.price ?? 0);
+    const lineTotal =
+      item?.subtotal !== undefined && item?.subtotal !== null
+        ? Number(item.subtotal)
+        : unit * qty;
+    return sum + (Number.isFinite(lineTotal) ? lineTotal : 0);
+  }, 0);
+};
+
+const getAppointmentServiceAmount = (apt) => {
+  const snapshot = Number(apt?.price_snapshot || 0);
+  const prodTotal = getAppointmentProductsTotal(apt);
+  return Math.max(0, snapshot - prodTotal);
+};
+
 function PaymentMethodSelector({ value, onChange }) {
   return (
     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -652,6 +687,7 @@ export default function App() {
 
         {authUser && (profile?.role === 'owner' || profile?.role === 'barber' || impersonatedTenantId) && (
           <OwnerDashboardShell
+            key={activeTenantId || 'no-tenant'}
             authUser={authUser}
             profile={profile}
             tenant={activeTenant}
@@ -757,7 +793,7 @@ function DedicatedShopBookingPage({
   onAppointmentChanged,
   notify,
 }) {
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getLocalTodayStr();
   const [publicMode, setPublicMode] = useState('book'); // 'book' | 'manage'
 
   // Estados de Novo Agendamento
@@ -832,14 +868,59 @@ function DedicatedShopBookingPage({
   const productsSubtotal = chosenProductsList.reduce((acc, item) => acc + item.subtotal, 0);
   const finalTotal = servicesSubtotal + productsSubtotal;
 
-  const bookedTimesOnDate = activeAppointments
-    .filter((a) => a.date === date && (!selectedBarberId || a.barber_id === selectedBarberId))
-    .map((a) => a.time?.slice(0, 5));
+  const activeBarbers = barbers.filter((b) => b.active !== false);
+  const activeBarbersCount = Math.max(1, activeBarbers.length);
+
+  const isSlotPastToday = (targetDate, slotStr) => {
+    if (targetDate !== todayStr) return false;
+    const [h, m] = String(slotStr || '00:00').split(':').map(Number);
+    const now = new Date();
+    return h * 60 + m <= now.getHours() * 60 + now.getMinutes();
+  };
+
+  const isPublicSlotBooked = (slotStr) => {
+    if (isSlotPastToday(date, slotStr)) return true;
+
+    const slotApts = activeAppointments.filter(
+      (a) => a.date === date && a.time?.slice(0, 5) === slotStr
+    );
+
+    if (selectedBarberId) {
+      return slotApts.some((a) => a.barber_id === selectedBarberId);
+    }
+
+    // "Sem preferência": só bloqueia quando TODOS os barbeiros ativos estiverem ocupados
+    return slotApts.length >= activeBarbersCount;
+  };
 
   const handleBook = async (e) => {
     e.preventDefault();
     if (!selectedServiceId || !date || !time || !clientName || !clientPhone) return;
     setSubmitting(true);
+
+    // Verificação em tempo real no banco contra reservas simultâneas no mesmo horário
+    let conflictQuery = supabase
+      .from('appointments')
+      .select('id, barber_id')
+      .eq('tenant_id', shop.id)
+      .eq('date', date)
+      .eq('time', time)
+      .not('status', 'in', '("cancelled","no_show")');
+
+    if (selectedBarberId) {
+      conflictQuery = conflictQuery.eq('barber_id', selectedBarberId);
+    }
+
+    const { data: liveConflicts, error: conflictErr } = await conflictQuery;
+    if (!conflictErr) {
+      const maxAllowed = selectedBarberId ? 1 : activeBarbersCount;
+      if ((liveConflicts || []).length >= maxAllowed) {
+        setSubmitting(false);
+        notify('Este horário acabou de ser reservado por outro cliente. Escolha outro horário.');
+        onAppointmentChanged();
+        return;
+      }
+    }
 
     const cleanName = clientName.trim();
     const cleanPhone = clientPhone.trim();
@@ -1010,6 +1091,47 @@ function DedicatedShopBookingPage({
       return;
     }
 
+    // Estorna estoque e venda de produtos extras vinculados ao agendamento cancelado pelo cliente
+    if (
+      cancelTarget.status !== 'cancelled' &&
+      cancelTarget.status !== 'no_show' &&
+      Array.isArray(cancelTarget.selected_products) &&
+      cancelTarget.selected_products.length > 0
+    ) {
+      for (const item of cancelTarget.selected_products) {
+        const prodId = item.product_id || item.id;
+        const qty = Math.max(0, Number(item.quantity || 0));
+        if (!prodId || qty <= 0) continue;
+
+        const { data: freshProd } = await supabase
+          .from('products')
+          .select('id, stock_qty')
+          .eq('id', prodId)
+          .maybeSingle();
+
+        if (freshProd) {
+          await supabase
+            .from('products')
+            .update({ stock_qty: Number(freshProd.stock_qty || 0) + qty })
+            .eq('id', prodId);
+        }
+
+        const { data: matchingSale } = await supabase
+          .from('product_sales')
+          .select('id')
+          .eq('tenant_id', shop.id)
+          .eq('product_id', prodId)
+          .eq('quantity', qty)
+          .order('sold_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (matchingSale?.id) {
+          await supabase.from('product_sales').delete().eq('id', matchingSale.id);
+        }
+      }
+    }
+
     if (shop.whatsapp_webhook_url) {
       try {
         fetch(shop.whatsapp_webhook_url, {
@@ -1058,16 +1180,20 @@ function DedicatedShopBookingPage({
     onAppointmentChanged();
   };
 
-  const bookedTimesForReschedule = rescheduleTarget
-    ? activeAppointments
-        .filter(
-          (a) =>
-            a.id !== rescheduleTarget.id &&
-            a.date === newRescheduleDate &&
-            (!rescheduleTarget.barber_id || a.barber_id === rescheduleTarget.barber_id)
-        )
-        .map((a) => a.time?.slice(0, 5))
-    : [];
+  const isRescheduleSlotOccupied = (slotStr) => {
+    if (!rescheduleTarget) return true;
+    if (isSlotPastToday(newRescheduleDate, slotStr)) return true;
+    const slotApts = activeAppointments.filter(
+      (a) =>
+        a.id !== rescheduleTarget.id &&
+        a.date === newRescheduleDate &&
+        a.time?.slice(0, 5) === slotStr
+    );
+    if (rescheduleTarget.barber_id) {
+      return slotApts.some((a) => a.barber_id === rescheduleTarget.barber_id);
+    }
+    return slotApts.length >= activeBarbersCount;
+  };
 
   return (
     <div className="max-w-2xl mx-auto px-4 py-6 sm:py-10">
@@ -1334,7 +1460,7 @@ function DedicatedShopBookingPage({
                 ) : (
                   <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
                     {activeDaySlots.map((slot) => {
-                      const isBooked = bookedTimesOnDate.includes(slot);
+                      const isBooked = isPublicSlotBooked(slot);
                       const isSelected = time === slot;
                       return (
                         <button
@@ -1631,7 +1757,7 @@ function DedicatedShopBookingPage({
               ) : (
                 <div className="grid grid-cols-3 gap-2">
                   {rescheduleDaySlots.map((slot) => {
-                    const occupied = bookedTimesForReschedule.includes(slot);
+                    const occupied = isRescheduleSlotOccupied(slot);
                     const picked = newRescheduleTime === slot;
                     return (
                       <button
@@ -2722,8 +2848,8 @@ function OwnerDashboardShell({
   const [barberRole, setBarberRole] = useState('Barbeiro Sênior');
   const [barberCommission, setBarberCommission] = useState('50');
 
-  const currentMonth = new Date().toISOString().slice(0, 7);
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const currentMonth = getLocalCurrentMonth();
+  const todayStr = getLocalTodayStr();
   const [selectedMonth, setSelectedMonth] = useState(currentMonth);
   const [agendaMonth, setAgendaMonth] = useState(currentMonth);
   const [agendaStatusFilter, setAgendaStatusFilter] = useState('all'); // 'all' | 'scheduled' | 'completed' | 'cancelled'
@@ -2975,6 +3101,8 @@ function OwnerDashboardShell({
       ? Number(chosenService.price || 0) + existingProductsTotal
       : editingApt.price_snapshot;
 
+    const preserveCompleted = editingApt.status === 'completed';
+
     const payload = {
       date: editDate,
       time: editTime,
@@ -2982,7 +3110,7 @@ function OwnerDashboardShell({
       service_id: editServiceId || editingApt.service_id,
       payment_method: editPaymentMethod,
       price_snapshot: updatedTotal,
-      status: 'scheduled',
+      status: preserveCompleted ? 'completed' : 'scheduled',
       cancellation_reason: null,
     };
 
@@ -3307,6 +3435,48 @@ function OwnerDashboardShell({
         .delete()
         .eq('tenant_id', tenant.id)
         .eq('appointment_id', apt.id);
+    }
+
+    // Estorna automaticamente o estoque e remove venda em product_sales ao cancelar ou marcar falta
+    if (
+      (nextStatus === 'cancelled' || nextStatus === 'no_show') &&
+      apt.status !== 'cancelled' &&
+      apt.status !== 'no_show' &&
+      Array.isArray(apt.selected_products) &&
+      apt.selected_products.length > 0
+    ) {
+      for (const item of apt.selected_products) {
+        const prodId = item.product_id || item.id;
+        const qty = Math.max(0, Number(item.quantity || 0));
+        if (!prodId || qty <= 0) continue;
+
+        const { data: freshProd } = await supabase
+          .from('products')
+          .select('id, stock_qty')
+          .eq('id', prodId)
+          .maybeSingle();
+
+        if (freshProd) {
+          await supabase
+            .from('products')
+            .update({ stock_qty: Number(freshProd.stock_qty || 0) + qty })
+            .eq('id', prodId);
+        }
+
+        const { data: matchingSale } = await supabase
+          .from('product_sales')
+          .select('id')
+          .eq('tenant_id', tenant.id)
+          .eq('product_id', prodId)
+          .eq('quantity', qty)
+          .order('sold_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (matchingSale?.id) {
+          await supabase.from('product_sales').delete().eq('id', matchingSale.id);
+        }
+      }
     }
 
     // Incrementa contador de faltas (no-show) na ficha do cliente
@@ -3969,7 +4139,7 @@ function OwnerDashboardShell({
           .eq('tenant_id', tenant.id)
           .eq('product_id', mov.product_id)
           .eq('quantity', mov.quantity || 1)
-          .order('created_at', { ascending: false })
+          .order('sold_at', { ascending: false })
           .limit(1)
           .maybeSingle();
 
@@ -4258,7 +4428,7 @@ function OwnerDashboardShell({
       getLocalDateStr(m.created_at).startsWith(selectedMonth)
   );
 
-  const aptsServicesRevenue = monthCompletedApts.reduce((acc, a) => acc + Number(a.price_snapshot || 0), 0);
+  const aptsServicesRevenue = monthCompletedApts.reduce((acc, a) => acc + getAppointmentServiceAmount(a), 0);
   const pdvServicesRevenue = monthPdvServices.reduce((acc, m) => acc + Number(m.amount || 0), 0);
   const servicesRevenue = aptsServicesRevenue + pdvServicesRevenue;
 
@@ -4304,7 +4474,7 @@ function OwnerDashboardShell({
   const paymentEntries = [
     ...monthCompletedApts.map((a) => ({
       payment_method: a.payment_method,
-      amount: Number(a.price_snapshot || 0),
+      amount: getAppointmentServiceAmount(a),
     })),
     ...monthPdvServices.map((m) => ({
       payment_method: m.payment_method,
@@ -4378,24 +4548,41 @@ function OwnerDashboardShell({
     },
   ];
 
-  // Comissões por Barbeiro (Agenda + Serviços avulsos PDV + Produtos PDV)
+  // Comissões por Barbeiro (Agenda Serviços + Agenda Produtos + Serviços avulsos PDV + Produtos PDV)
   const barberCommissions = barbers.map((b) => {
     const bApts = monthCompletedApts.filter((a) => a.barber_id === b.id);
     const bPdvServices = monthPdvServices.filter((m) => m.barber_id === b.id);
     const bPdvProducts = monthPdvProducts.filter((m) => m.barber_id === b.id);
 
-    const aptsGenerated = bApts.reduce((acc, a) => acc + Number(a.price_snapshot || 0), 0);
+    const aptsServicesGenerated = bApts.reduce(
+      (acc, a) => acc + getAppointmentServiceAmount(a),
+      0
+    );
+    const aptsProductsGenerated = bApts.reduce(
+      (acc, a) => acc + getAppointmentProductsTotal(a),
+      0
+    );
     const pdvServicesGenerated = bPdvServices.reduce((acc, m) => acc + Number(m.amount || 0), 0);
     const pdvProductsGenerated = bPdvProducts.reduce((acc, m) => acc + Number(m.amount || 0), 0);
-    const totalGenerated = aptsGenerated + pdvServicesGenerated + pdvProductsGenerated;
 
-    const aptsCommission = aptsGenerated * (Number(b.commission_percent || 0) / 100);
+    const totalGenerated =
+      aptsServicesGenerated +
+      aptsProductsGenerated +
+      pdvServicesGenerated +
+      pdvProductsGenerated;
+
+    const serviceRate = Number(b.commission_percent || 0) / 100;
+    const productRate = Number(b.product_commission_percent ?? 0) / 100;
+
+    const aptsServiceCommission = aptsServicesGenerated * serviceRate;
+    const aptsProductCommission = aptsProductsGenerated * productRate;
+
     const pdvServicesCommission = bPdvServices.reduce(
       (acc, m) =>
         acc +
         (m.commission_amount != null
           ? Number(m.commission_amount)
-          : (Number(m.amount || 0) * Number(b.commission_percent || 0)) / 100),
+          : Number(m.amount || 0) * serviceRate),
       0
     );
     const pdvProductsCommission = bPdvProducts.reduce(
@@ -4403,15 +4590,25 @@ function OwnerDashboardShell({
         acc +
         (m.commission_amount != null
           ? Number(m.commission_amount)
-          : (Number(m.amount || 0) * Number(b.product_commission_percent ?? 0)) / 100),
+          : Number(m.amount || 0) * productRate),
       0
     );
-    const commissionDue = aptsCommission + pdvServicesCommission + pdvProductsCommission;
+
+    const commissionDue =
+      aptsServiceCommission +
+      aptsProductCommission +
+      pdvServicesCommission +
+      pdvProductsCommission;
+
+    const aptsProductsCount = bApts.reduce(
+      (acc, a) => acc + (Array.isArray(a.selected_products) ? a.selected_products.length : 0),
+      0
+    );
 
     return {
       ...b,
       count: bApts.length + bPdvServices.length,
-      productSalesCount: bPdvProducts.length,
+      productSalesCount: bPdvProducts.length + aptsProductsCount,
       totalGenerated,
       commissionDue,
     };
@@ -4470,7 +4667,7 @@ function OwnerDashboardShell({
           service: srv?.name ? `${srv.name} (Agenda)` : 'Atendimento (Agenda)',
           barber: barb?.name || '-',
           payment: a.payment_method ? getPaymentMethodInfo(a.payment_method).label : '-',
-          amount: Number(a.price_snapshot || 0),
+          amount: getAppointmentServiceAmount(a),
         };
       }),
       ...monthPdvServices.map((m) => {
@@ -8148,7 +8345,7 @@ function ManualBookingModal({
   onCreated,
   notify,
 }) {
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getLocalTodayStr();
 
   const [selectedClientId, setSelectedClientId] = useState('');
   const [clientName, setClientName] = useState('');
