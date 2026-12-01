@@ -153,6 +153,325 @@ const getBookedTimesForCapacity = ({
 };
 
 /* ============================================================================
+   QUADRO SEMANAL DE DIAS E TURNOS DE TRABALHO DOS BARBEIROS
+   ============================================================================ */
+const BARBER_SHIFT_PRESETS = {
+  integral: {
+    id: 'integral',
+    label: 'Integral',
+    badgeClass: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
+    start: '09:00',
+    end: '19:30',
+    break_start: '12:00',
+    break_end: '13:30',
+  },
+  manha: {
+    id: 'manha',
+    label: 'Manhã',
+    badgeClass: 'bg-sky-500/15 text-sky-400 border-sky-500/30',
+    start: '08:00',
+    end: '13:00',
+    break_start: '',
+    break_end: '',
+  },
+  tarde: {
+    id: 'tarde',
+    label: 'Tarde',
+    badgeClass: 'bg-orange-500/15 text-orange-400 border-orange-500/30',
+    start: '13:00',
+    end: '19:30',
+    break_start: '',
+    break_end: '',
+  },
+  noite: {
+    id: 'noite',
+    label: 'Noite',
+    badgeClass: 'bg-indigo-500/15 text-indigo-400 border-indigo-500/30',
+    start: '17:00',
+    end: '22:00',
+    break_start: '',
+    break_end: '',
+  },
+  custom: {
+    id: 'custom',
+    label: 'Personalizado',
+    badgeClass: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
+    start: '09:00',
+    end: '18:00',
+    break_start: '',
+    break_end: '',
+  },
+};
+
+const buildDefaultBarberSchedule = (shop = null) => {
+  const shopDays = Array.isArray(shop?.working_days)
+    ? shop.working_days
+    : [1, 2, 3, 4, 5, 6];
+  const open = shop?.open_time || '09:00';
+  const close = shop?.close_time || '19:30';
+  const bStart = shop?.lunch_start || '12:00';
+  const bEnd = shop?.lunch_end || '13:30';
+
+  const schedule = {};
+  WEEK_DAYS_OPTIONS.forEach((d) => {
+    const enabled = shopDays.includes(d.id);
+    schedule[String(d.id)] = {
+      enabled,
+      shift: enabled ? 'integral' : 'folga',
+      start: open,
+      end: d.id === 6 && !shop?.close_time ? '18:00' : close,
+      break_start: bStart,
+      break_end: bEnd,
+    };
+  });
+  return schedule;
+};
+
+const normalizeBarberSchedule = (rawSchedule, shop = null) => {
+  const fallback = buildDefaultBarberSchedule(shop);
+  if (!rawSchedule || typeof rawSchedule !== 'object') return fallback;
+
+  const normalized = {};
+  WEEK_DAYS_OPTIONS.forEach((d) => {
+    const key = String(d.id);
+    const entry = rawSchedule[key] ?? rawSchedule[d.id];
+    if (!entry || typeof entry !== 'object') {
+      normalized[key] = fallback[key];
+    } else {
+      const enabled = entry.enabled !== false;
+      normalized[key] = {
+        enabled,
+        shift: enabled
+          ? BARBER_SHIFT_PRESETS[entry.shift]
+            ? entry.shift
+            : 'custom'
+          : 'folga',
+        start: entry.start || fallback[key].start,
+        end: entry.end || fallback[key].end,
+        break_start: entry.break_start ?? '',
+        break_end: entry.break_end ?? '',
+      };
+    }
+  });
+  return normalized;
+};
+
+const isBarberWorkingAtSlot = (barber, dateStr, slotStr, shop = null) => {
+  if (!barber || barber.active === false) return false;
+  if (!barber.work_schedule || typeof barber.work_schedule !== 'object') {
+    return true;
+  }
+
+  let weekday = null;
+  if (dateStr) {
+    const [y, m, d] = dateStr.split('-').map(Number);
+    if (y && m && d) weekday = new Date(y, m - 1, d).getDay();
+  }
+  if (weekday === null) return true;
+
+  const schedule = normalizeBarberSchedule(barber.work_schedule, shop);
+  const dayCfg = schedule[String(weekday)];
+  if (!dayCfg || !dayCfg.enabled) return false;
+
+  const slotMin = toMinutes(slotStr);
+  const startMin = toMinutes(dayCfg.start);
+  const endMin = toMinutes(dayCfg.end);
+  if (slotMin === null || startMin === null || endMin === null) return true;
+  if (slotMin < startMin || slotMin > endMin) return false;
+
+  const bStartMin = toMinutes(dayCfg.break_start);
+  const bEndMin = toMinutes(dayCfg.break_end);
+  if (
+    bStartMin !== null &&
+    bEndMin !== null &&
+    bEndMin > bStartMin &&
+    slotMin >= bStartMin &&
+    slotMin < bEndMin
+  ) {
+    return false;
+  }
+
+  return true;
+};
+
+function BarberScheduleEditor({ schedule, onChange, shop = null }) {
+  const safeSchedule = normalizeBarberSchedule(schedule, shop);
+
+  const updateDay = (dayId, patch) => {
+    const key = String(dayId);
+    onChange({
+      ...safeSchedule,
+      [key]: {
+        ...safeSchedule[key],
+        ...patch,
+      },
+    });
+  };
+
+  const handleShiftChange = (dayId, shiftId) => {
+    if (shiftId === 'folga') {
+      updateDay(dayId, { enabled: false, shift: 'folga' });
+      return;
+    }
+    const preset = BARBER_SHIFT_PRESETS[shiftId];
+    if (preset && shiftId !== 'custom') {
+      updateDay(dayId, {
+        enabled: true,
+        shift: shiftId,
+        start: preset.start,
+        end: preset.end,
+        break_start: preset.break_start,
+        break_end: preset.break_end,
+      });
+    } else {
+      updateDay(dayId, { enabled: true, shift: 'custom' });
+    }
+  };
+
+  const copyMondayToWeekdays = () => {
+    const mon = safeSchedule['1'];
+    const next = { ...safeSchedule };
+    [2, 3, 4, 5].forEach((d) => {
+      next[String(d)] = { ...mon };
+    });
+    onChange(next);
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-black uppercase tracking-wider text-zinc-300 flex items-center gap-1.5">
+          <CalendarClock className="w-3.5 h-3.5 text-amber-400" />
+          Quadro Semanal de Dias e Turnos
+        </span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={copyMondayToWeekdays}
+            className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-amber-500/40 text-[11px] font-bold text-amber-400 transition"
+          >
+            Copiar Seg → Ter a Sex
+          </button>
+          <button
+            type="button"
+            onClick={() => onChange(buildDefaultBarberSchedule(shop))}
+            className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-[11px] font-bold text-zinc-300 transition"
+          >
+            Padrão da Loja
+          </button>
+        </div>
+      </div>
+
+      <div className="space-y-2">
+        {WEEK_DAYS_OPTIONS.map((day) => {
+          const cfg = safeSchedule[String(day.id)];
+          return (
+            <div
+              key={day.id}
+              className={`p-3 rounded-2xl border transition ${
+                cfg.enabled
+                  ? 'bg-zinc-950/90 border-zinc-800'
+                  : 'bg-zinc-950/40 border-zinc-900 opacity-75'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-[120px]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateDay(day.id, {
+                        enabled: !cfg.enabled,
+                        shift: !cfg.enabled ? 'integral' : 'folga',
+                      })
+                    }
+                    className={`px-2.5 py-1 rounded-lg text-xs font-black transition ${
+                      cfg.enabled
+                        ? 'bg-amber-500 text-zinc-950'
+                        : 'bg-zinc-800 text-zinc-400'
+                    }`}
+                  >
+                    {day.label}
+                  </button>
+                  <span
+                    className={`text-xs font-bold ${
+                      cfg.enabled ? 'text-emerald-400' : 'text-zinc-500'
+                    }`}
+                  >
+                    {cfg.enabled ? 'Trabalha' : 'Folga'}
+                  </span>
+                </div>
+
+                <select
+                  value={cfg.enabled ? cfg.shift : 'folga'}
+                  onChange={(e) => handleShiftChange(day.id, e.target.value)}
+                  className="px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs font-bold text-white"
+                >
+                  <option value="integral">Turno Integral</option>
+                  <option value="manha">Turno Manhã</option>
+                  <option value="tarde">Turno Tarde</option>
+                  <option value="noite">Turno Noite</option>
+                  <option value="custom">Horário Personalizado</option>
+                  <option value="folga">Folga</option>
+                </select>
+              </div>
+
+              {cfg.enabled && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-2.5 pt-2.5 border-t border-zinc-900 text-[11px]">
+                  <div>
+                    <label className="block text-zinc-500 mb-0.5">Entrada</label>
+                    <input
+                      type="time"
+                      value={cfg.start}
+                      onChange={(e) =>
+                        updateDay(day.id, { start: e.target.value, shift: 'custom' })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-zinc-500 mb-0.5">Saída</label>
+                    <input
+                      type="time"
+                      value={cfg.end}
+                      onChange={(e) =>
+                        updateDay(day.id, { end: e.target.value, shift: 'custom' })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-zinc-500 mb-0.5">Intervalo Início</label>
+                    <input
+                      type="time"
+                      value={cfg.break_start || ''}
+                      onChange={(e) =>
+                        updateDay(day.id, { break_start: e.target.value })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-zinc-500 mb-0.5">Intervalo Fim</label>
+                    <input
+                      type="time"
+                      value={cfg.break_end || ''}
+                      onChange={(e) =>
+                        updateDay(day.id, { break_end: e.target.value })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-white"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================================
    COMPONENTES REUTILIZÁVEIS: FORMA DE PAGAMENTO E PRODUTOS EXTRAS
    ============================================================================ */
 const PAYMENT_METHODS = [
@@ -1054,12 +1373,27 @@ function DedicatedShopBookingPage({
       (a) => a.date === date && a.time?.slice(0, 5) === slotStr
     );
 
+    const enabledBarbers = Array.isArray(activeBarbers)
+      ? activeBarbers
+      : (barbers || []).filter((b) => b.active !== false);
+
     if (selectedBarberId) {
+      const chosenBarber = enabledBarbers.find((b) => b.id === selectedBarberId);
+      if (chosenBarber && !isBarberWorkingAtSlot(chosenBarber, date, slotStr, shop)) {
+        return true;
+      }
       return slotApts.some((a) => a.barber_id === selectedBarberId);
     }
 
-    // "Sem preferência": só bloqueia quando TODOS os barbeiros ativos estiverem ocupados
-    return slotApts.length >= activeBarbersCount;
+    // "Sem preferência": verifica quantos barbeiros ativos estão em turno nesse dia/horário
+    const workingBarbersAtSlot = enabledBarbers.filter((b) =>
+      isBarberWorkingAtSlot(b, date, slotStr, shop)
+    );
+    const capacityAtSlot =
+      enabledBarbers.length === 0 ? activeBarbersCount : workingBarbersAtSlot.length;
+
+    if (capacityAtSlot <= 0) return true;
+    return slotApts.length >= capacityAtSlot;
   };
 
   const handleBook = async (e) => {
@@ -3076,11 +3410,20 @@ function OwnerDashboardShell({
   const [createAccountOnAdd, setCreateAccountOnAdd] = useState(false);
   const [barberAccountLoading, setBarberAccountLoading] = useState(false);
 
+  const [barberScheduleDraft, setBarberScheduleDraft] = useState(() =>
+    buildDefaultBarberSchedule(tenant)
+  );
+  const [showScheduleOnAdd, setShowScheduleOnAdd] = useState(false);
+  const [scheduleShiftFilter, setScheduleShiftFilter] = useState('all');
+
   const [editingBarber, setEditingBarber] = useState(null);
   const [editBarberName, setEditBarberName] = useState('');
   const [editBarberRole, setEditBarberRole] = useState('');
   const [editBarberCommission, setEditBarberCommission] = useState('50');
   const [editBarberProdCommission, setEditBarberProdCommission] = useState('10');
+  const [editBarberSchedule, setEditBarberSchedule] = useState(() =>
+    buildDefaultBarberSchedule(tenant)
+  );
 
   const [accessModalBarber, setAccessModalBarber] = useState(null);
   const [accessEmail, setAccessEmail] = useState('');
@@ -3830,6 +4173,7 @@ function OwnerDashboardShell({
     try {
       const srvComm = Math.min(100, Math.max(0, Number(barberCommission) || 0));
       const prodComm = Math.min(100, Math.max(0, Number(barberProductCommission) || 0));
+      const finalSchedule = normalizeBarberSchedule(barberScheduleDraft, tenant);
 
       if (createAccountOnAdd) {
         if (!barberEmail.trim() || barberPassword.length < 6) {
@@ -3856,10 +4200,11 @@ function OwnerDashboardShell({
               role_title: barberRole.trim() || 'Barbeiro',
               commission_percent: srvComm,
               product_commission_percent: prodComm,
+              work_schedule: finalSchedule,
             })
             .eq('id', createdId);
         }
-        notify('Barbeiro cadastrado com comissões e login próprio!');
+        notify('Barbeiro cadastrado com escala semanal, comissões e login próprio!');
       } else {
         const { error } = await supabase.from('barbers').insert({
           tenant_id: tenant.id,
@@ -3867,19 +4212,22 @@ function OwnerDashboardShell({
           role_title: barberRole.trim() || 'Barbeiro',
           commission_percent: srvComm,
           product_commission_percent: prodComm,
+          work_schedule: finalSchedule,
           active: true,
         });
         if (error) {
           notify('Erro ao cadastrar barbeiro: ' + error.message);
           return;
         }
-        notify('Barbeiro adicionado à equipe!');
+        notify('Barbeiro adicionado à equipe com quadro semanal!');
       }
 
       setBarberName('');
       setBarberEmail('');
       setBarberPassword('');
       setCreateAccountOnAdd(false);
+      setShowScheduleOnAdd(false);
+      setBarberScheduleDraft(buildDefaultBarberSchedule(tenant));
       onRefresh();
     } finally {
       setBarberAccountLoading(false);
@@ -3892,6 +4240,7 @@ function OwnerDashboardShell({
     setEditBarberRole(b.role_title || 'Barbeiro');
     setEditBarberCommission(String(b.commission_percent ?? 50));
     setEditBarberProdCommission(String(b.product_commission_percent ?? 10));
+    setEditBarberSchedule(normalizeBarberSchedule(b.work_schedule, tenant));
   };
 
   const handleSaveEditBarber = async (e) => {
@@ -3905,7 +4254,11 @@ function OwnerDashboardShell({
           name: editBarberName.trim(),
           role_title: editBarberRole.trim() || 'Barbeiro',
           commission_percent: Math.min(100, Math.max(0, Number(editBarberCommission) || 0)),
-          product_commission_percent: Math.min(100, Math.max(0, Number(editBarberProdCommission) || 0)),
+          product_commission_percent: Math.min(
+            100,
+            Math.max(0, Number(editBarberProdCommission) || 0)
+          ),
+          work_schedule: normalizeBarberSchedule(editBarberSchedule, tenant),
         })
         .eq('id', editingBarber.id);
 
@@ -3914,7 +4267,7 @@ function OwnerDashboardShell({
         return;
       }
       setEditingBarber(null);
-      notify('Dados e comissões do barbeiro atualizados!');
+      notify('Dados, comissões e quadro semanal atualizados!');
       onRefresh();
     } finally {
       setBarberAccountLoading(false);
@@ -7724,209 +8077,392 @@ function OwnerDashboardShell({
         </div>
       )}
 
-      {/* ABA BARBEIROS — EQUIPE, COMISSÕES (SERVIÇO + PRODUTO) & CONTAS DE ACESSO */}
+      {/* ABA BARBEIROS — CADASTRO, QUADRO SEMANAL DE TURNOS & EDIÇÃO */}
       {activeTab === 'barbeiros' && isManager && modBarbeiros && (
-        <div className="bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-6 space-y-6">
-          <div>
-            <h2 className="font-black text-base text-white flex items-center gap-2">
-              <Users className="w-4 h-4 text-amber-400" /> Equipe de Profissionais, Comissões & Acessos
-            </h2>
-            <p className="text-xs text-zinc-400 mt-0.5">
-              Configure comissões de serviços e produtos ao cadastrar ou editar, além de criar e gerenciar o login próprio de cada barbeiro
-            </p>
-          </div>
-
-          <form onSubmit={handleAddBarber} className="p-4 rounded-2xl bg-zinc-950/70 border border-zinc-800 space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-              <input
-                type="text"
-                required
-                placeholder="Nome do barbeiro"
-                value={barberName}
-                onChange={(e) => setBarberName(e.target.value)}
-                className="px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
-              />
-              <input
-                type="text"
-                placeholder="Especialidade (ex: Barbeiro Sênior)"
-                value={barberRole}
-                onChange={(e) => setBarberRole(e.target.value)}
-                className="px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
-              />
-              <div className="relative">
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  required
-                  placeholder="Comissão Serviços (%)"
-                  value={barberCommission}
-                  onChange={(e) => setBarberCommission(e.target.value)}
-                  className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
-                />
-                <span className="pointer-events-none absolute right-3 top-2.5 text-[10px] font-bold text-amber-400">% Serv.</span>
-              </div>
-              <div className="relative">
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  required
-                  placeholder="Comissão Produtos (%)"
-                  value={barberProductCommission}
-                  onChange={(e) => setBarberProductCommission(e.target.value)}
-                  className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
-                />
-                <span className="pointer-events-none absolute right-3 top-2.5 text-[10px] font-bold text-sky-400">% Prod.</span>
-              </div>
-              <button
-                type="submit"
-                disabled={barberAccountLoading}
-                className="py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-zinc-950 font-black text-xs flex items-center justify-center gap-1 transition"
-              >
-                <Plus className="w-4 h-4" /> {barberAccountLoading ? 'Salvando...' : 'Cadastrar'}
-              </button>
+        <div className="space-y-6">
+          {/* 1. CADASTRO NA PRÓPRIA TELA DE BARBEIROS */}
+          <div className="bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-6 space-y-5">
+            <div>
+              <h2 className="font-black text-base text-white flex items-center gap-2">
+                <Users className="w-4 h-4 text-amber-400" /> Equipe de Profissionais, Comissões & Escala Semanal
+              </h2>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                Cadastre novos barbeiros diretamente aqui, defina comissões e organize os dias e turnos da semana
+              </p>
             </div>
 
-            <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={createAccountOnAdd}
-                onChange={(e) => setCreateAccountOnAdd(e.target.checked)}
-                className="accent-amber-500"
-              />
-              Criar login próprio para este barbeiro abrir/fechar seu caixa
-            </label>
-
-            {createAccountOnAdd && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+            <form
+              onSubmit={handleAddBarber}
+              className="p-4 rounded-2xl bg-zinc-950/70 border border-zinc-800 space-y-3"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
                 <input
-                  type="email"
+                  type="text"
                   required
-                  placeholder="E-mail de acesso do barbeiro"
-                  value={barberEmail}
-                  onChange={(e) => setBarberEmail(e.target.value)}
+                  placeholder="Nome do barbeiro"
+                  value={barberName}
+                  onChange={(e) => setBarberName(e.target.value)}
                   className="px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
                 />
                 <input
-                  type="password"
-                  required
-                  minLength={6}
-                  placeholder="Senha inicial (mín. 6 caracteres)"
-                  value={barberPassword}
-                  onChange={(e) => setBarberPassword(e.target.value)}
+                  type="text"
+                  placeholder="Especialidade (ex: Barbeiro Sênior)"
+                  value={barberRole}
+                  onChange={(e) => setBarberRole(e.target.value)}
                   className="px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
                 />
+                <div className="relative">
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    required
+                    placeholder="Comissão Serviços (%)"
+                    value={barberCommission}
+                    onChange={(e) => setBarberCommission(e.target.value)}
+                    className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+                  />
+                  <span className="pointer-events-none absolute right-3 top-2.5 text-[10px] font-bold text-amber-400">
+                    % Serv.
+                  </span>
+                </div>
+                <div className="relative">
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    required
+                    placeholder="Comissão Produtos (%)"
+                    value={barberProductCommission}
+                    onChange={(e) => setBarberProductCommission(e.target.value)}
+                    className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+                  />
+                  <span className="pointer-events-none absolute right-3 top-2.5 text-[10px] font-bold text-sky-400">
+                    % Prod.
+                  </span>
+                </div>
+                <button
+                  type="submit"
+                  disabled={barberAccountLoading}
+                  className="py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-zinc-950 font-black text-xs flex items-center justify-center gap-1 transition"
+                >
+                  <Plus className="w-4 h-4" /> {barberAccountLoading ? 'Salvando...' : 'Cadastrar'}
+                </button>
               </div>
-            )}
-          </form>
 
-          {barbers.length === 0 ? (
-            <p className="text-sm text-zinc-400 py-8 text-center border border-dashed border-zinc-800 rounded-2xl">
-              Nenhum barbeiro cadastrado ainda.
-            </p>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {barbers.map((b) => {
-                const initials = b.name.split(' ').map((n) => n[0]).slice(0, 2).join('').toUpperCase();
-                const isBlocked = b.active === false;
-                const hasLogin = Boolean(b.user_id);
-                return (
-                  <div
-                    key={b.id}
-                    className={`p-4 rounded-2xl bg-zinc-950/90 border space-y-3 ${
-                      isBlocked ? 'border-rose-500/35 opacity-80' : 'border-zinc-800/90'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-center gap-3.5">
-                        <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-amber-400 to-amber-600 text-zinc-950 font-black text-sm flex items-center justify-center shrink-0">
-                          {initials}
-                        </div>
-                        <div>
-                          <p className="font-bold text-sm text-white">{b.name}</p>
-                          <p className="text-xs text-zinc-400">{b.role_title || 'Barbeiro'}</p>
-                          {b.email && <p className="text-[11px] text-zinc-500 mt-0.5">{b.email}</p>}
-                          <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
-                            <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-400 text-[11px] font-bold">
-                              Serviços: {Number(b.commission_percent ?? 0)}%
-                            </span>
-                            <span className="px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-400 text-[11px] font-bold">
-                              Produtos: {Number(b.product_commission_percent ?? 0)}%
-                            </span>
-                            {hasLogin ? (
-                              <span
-                                className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
-                                  isBlocked
-                                    ? 'bg-rose-500/15 text-rose-400'
-                                    : 'bg-emerald-500/15 text-emerald-400'
-                                }`}
-                              >
-                                {isBlocked ? 'Bloqueado' : 'Acesso Ativo'}
+              <div className="flex flex-wrap items-center gap-4 pt-1">
+                <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={createAccountOnAdd}
+                    onChange={(e) => setCreateAccountOnAdd(e.target.checked)}
+                    className="accent-amber-500"
+                  />
+                  Criar login próprio para este barbeiro
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => setShowScheduleOnAdd((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-400 hover:text-amber-300 transition"
+                >
+                  <CalendarClock className="w-3.5 h-3.5" />
+                  {showScheduleOnAdd
+                    ? 'Ocultar dias e turnos'
+                    : 'Configurar dias e turnos no cadastro (opcional)'}
+                </button>
+              </div>
+
+              {createAccountOnAdd && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                  <input
+                    type="email"
+                    required
+                    placeholder="E-mail de acesso do barbeiro"
+                    value={barberEmail}
+                    onChange={(e) => setBarberEmail(e.target.value)}
+                    className="px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+                  />
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    placeholder="Senha inicial (mín. 6 caracteres)"
+                    value={barberPassword}
+                    onChange={(e) => setBarberPassword(e.target.value)}
+                    className="px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+                  />
+                </div>
+              )}
+
+              {showScheduleOnAdd && (
+                <div className="pt-3 border-t border-zinc-800">
+                  <BarberScheduleEditor
+                    schedule={barberScheduleDraft}
+                    onChange={setBarberScheduleDraft}
+                    shop={tenant}
+                  />
+                </div>
+              )}
+            </form>
+          </div>
+
+          {/* 2. QUADRO SEMANAL DE DIAS E TURNOS DE TRABALHO */}
+          {barbers.length > 0 && (
+            <div className="bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-black text-base text-white flex items-center gap-2">
+                    <CalendarClock className="w-4 h-4 text-amber-400" />
+                    Quadro Semanal de Dias e Turnos de Trabalho
+                  </h3>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    Clique em qualquer célula ou barbeiro para editar turnos, horários e folgas
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[
+                    { id: 'all', label: 'Todos Turnos' },
+                    { id: 'integral', label: 'Integral' },
+                    { id: 'manha', label: 'Manhã' },
+                    { id: 'tarde', label: 'Tarde' },
+                    { id: 'noite', label: 'Noite' },
+                  ].map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setScheduleShiftFilter(f.id)}
+                      className={`px-3 py-1.5 rounded-xl text-[11px] font-bold transition ${
+                        scheduleShiftFilter === f.id
+                          ? 'bg-amber-500 text-zinc-950 font-black'
+                          : 'bg-zinc-950 border border-zinc-800 text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="overflow-x-auto border border-zinc-800 rounded-2xl">
+                <table className="w-full text-left text-xs min-w-[820px]">
+                  <thead className="bg-zinc-950 border-b border-zinc-800 text-zinc-400 uppercase text-[10px]">
+                    <tr>
+                      <th className="py-3 px-4">Profissional</th>
+                      {WEEK_DAYS_OPTIONS.map((d) => (
+                        <th key={d.id} className="py-3 px-2.5 text-center">
+                          {d.label}
+                        </th>
+                      ))}
+                      <th className="py-3 px-3 text-right">Escala</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-800/80 bg-zinc-950/60">
+                    {barbers.map((b) => {
+                      const schedule = normalizeBarberSchedule(b.work_schedule, tenant);
+                      const workingDaysCount = WEEK_DAYS_OPTIONS.filter(
+                        (d) => schedule[String(d.id)]?.enabled
+                      ).length;
+
+                      return (
+                        <tr key={b.id} className="hover:bg-zinc-900/50 transition">
+                          <td className="py-3 px-4">
+                            <p className="font-bold text-white">{b.name}</p>
+                            <p className="text-[10px] text-zinc-500">
+                              {workingDaysCount} dia(s)/sem • {b.active === false ? 'Bloqueado' : 'Ativo'}
+                            </p>
+                          </td>
+
+                          {WEEK_DAYS_OPTIONS.map((d) => {
+                            const cfg = schedule[String(d.id)];
+                            const preset = BARBER_SHIFT_PRESETS[cfg.shift] || BARBER_SHIFT_PRESETS.custom;
+                            const dimmed =
+                              scheduleShiftFilter !== 'all' &&
+                              (!cfg.enabled || cfg.shift !== scheduleShiftFilter);
+
+                            return (
+                              <td key={d.id} className="py-2.5 px-2 text-center">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditBarberModal(b)}
+                                  className={`w-full p-2 rounded-xl border text-center transition hover:border-amber-500/60 ${
+                                    dimmed ? 'opacity-30' : ''
+                                  } ${
+                                    cfg.enabled
+                                      ? 'bg-zinc-900/90 border-zinc-800'
+                                      : 'bg-zinc-950/50 border-zinc-900'
+                                  }`}
+                                >
+                                  {cfg.enabled ? (
+                                    <>
+                                      <span
+                                        className={`inline-block px-2 py-0.5 rounded-md border text-[10px] font-black ${preset.badgeClass}`}
+                                      >
+                                        {preset.label}
+                                      </span>
+                                      <p className="text-[10px] font-bold text-zinc-200 mt-1">
+                                        {cfg.start}–{cfg.end}
+                                      </p>
+                                      {cfg.break_start && cfg.break_end && (
+                                        <p className="text-[9px] text-zinc-500">
+                                          Int. {cfg.break_start}–{cfg.break_end}
+                                        </p>
+                                      )}
+                                    </>
+                                  ) : (
+                                    <span className="inline-block px-2 py-1 rounded-md bg-zinc-900 text-zinc-500 text-[10px] font-bold">
+                                      Folga
+                                    </span>
+                                  )}
+                                </button>
+                              </td>
+                            );
+                          })}
+
+                          <td className="py-3 px-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => openEditBarberModal(b)}
+                              className="px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 hover:border-amber-500/50 text-amber-400 text-[11px] font-bold inline-flex items-center gap-1"
+                            >
+                              <Edit3 className="w-3 h-3" /> Editar
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* 3. CARDS DA EQUIPE (EDIÇÃO, COMISSÕES E ACESSOS) */}
+          <div className="bg-zinc-900/80 backdrop-blur border border-zinc-800 rounded-3xl p-6">
+            {barbers.length === 0 ? (
+              <p className="text-sm text-zinc-400 py-8 text-center border border-dashed border-zinc-800 rounded-2xl">
+                Nenhum barbeiro cadastrado ainda. Use o formulário acima para adicionar o primeiro profissional.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {barbers.map((b) => {
+                  const initials = b.name
+                    .split(' ')
+                    .map((n) => n[0])
+                    .slice(0, 2)
+                    .join('')
+                    .toUpperCase();
+                  const isBlocked = b.active === false;
+                  const hasLogin = Boolean(b.user_id);
+                  const schedule = normalizeBarberSchedule(b.work_schedule, tenant);
+                  const activeDaysLabels = WEEK_DAYS_OPTIONS.filter(
+                    (d) => schedule[String(d.id)]?.enabled
+                  ).map((d) => d.label);
+
+                  return (
+                    <div
+                      key={b.id}
+                      className={`p-4 rounded-2xl bg-zinc-950/90 border space-y-3 ${
+                        isBlocked ? 'border-rose-500/35 opacity-80' : 'border-zinc-800/90'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-3.5">
+                          <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-amber-400 to-amber-600 text-zinc-950 font-black text-sm flex items-center justify-center shrink-0">
+                            {initials}
+                          </div>
+                          <div>
+                            <p className="font-bold text-sm text-white">{b.name}</p>
+                            <p className="text-xs text-zinc-400">{b.role_title || 'Barbeiro'}</p>
+                            {b.email && <p className="text-[11px] text-zinc-500 mt-0.5">{b.email}</p>}
+                            <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                              <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-400 text-[11px] font-bold">
+                                Serviços: {Number(b.commission_percent ?? 0)}%
                               </span>
-                            ) : (
-                              <span className="px-2 py-0.5 rounded-md bg-zinc-800 text-zinc-400 text-[11px] font-bold">
-                                Sem Login
+                              <span className="px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-400 text-[11px] font-bold">
+                                Produtos: {Number(b.product_commission_percent ?? 0)}%
                               </span>
-                            )}
+                              {hasLogin ? (
+                                <span
+                                  className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                                    isBlocked
+                                      ? 'bg-rose-500/15 text-rose-400'
+                                      : 'bg-emerald-500/15 text-emerald-400'
+                                  }`}
+                                >
+                                  {isBlocked ? 'Bloqueado' : 'Acesso Ativo'}
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded-md bg-zinc-800 text-zinc-400 text-[11px] font-bold">
+                                  Sem Login
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-zinc-400 mt-1.5">
+                              Dias:{' '}
+                              <strong className="text-zinc-200">
+                                {activeDaysLabels.length > 0 ? activeDaysLabels.join(', ') : 'Nenhum dia ativo'}
+                              </strong>
+                            </p>
                           </div>
                         </div>
                       </div>
-                    </div>
 
-                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-zinc-800/80">
-                      <button
-                        type="button"
-                        onClick={() => openEditBarberModal(b)}
-                        className="px-3 py-1.5 rounded-xl bg-zinc-900 text-zinc-200 border border-zinc-700 hover:border-amber-500/50 text-[11px] font-bold inline-flex items-center gap-1.5 transition"
-                      >
-                        <Edit3 className="w-3.5 h-3.5 text-amber-400" /> Editar / Comissões
-                      </button>
-
-                      {!hasLogin ? (
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-zinc-800/80">
                         <button
                           type="button"
-                          onClick={() => {
-                            setAccessModalBarber(b);
-                            setAccessEmail(b.email || '');
-                            setAccessPassword('');
-                          }}
-                          className="px-3 py-1.5 rounded-xl bg-amber-500/15 text-amber-400 border border-amber-500/30 hover:bg-amber-500/25 text-[11px] font-bold inline-flex items-center gap-1.5 transition"
+                          onClick={() => openEditBarberModal(b)}
+                          className="px-3 py-1.5 rounded-xl bg-zinc-900 text-zinc-200 border border-zinc-700 hover:border-amber-500/50 text-[11px] font-bold inline-flex items-center gap-1.5 transition"
                         >
-                          <UserPlus className="w-3.5 h-3.5" /> Criar Acesso
+                          <Edit3 className="w-3.5 h-3.5 text-amber-400" /> Editar / Turnos
                         </button>
-                      ) : (
+
+                        {!hasLogin ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAccessModalBarber(b);
+                              setAccessEmail(b.email || '');
+                              setAccessPassword('');
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-amber-500/15 text-amber-400 border border-amber-500/30 hover:bg-amber-500/25 text-[11px] font-bold inline-flex items-center gap-1.5 transition"
+                          >
+                            <UserPlus className="w-3.5 h-3.5" /> Criar Acesso
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetPwdBarber(b);
+                              setResetPwdValue('');
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-zinc-900 text-zinc-200 border border-zinc-700 hover:border-amber-500/40 text-[11px] font-bold inline-flex items-center gap-1.5 transition"
+                          >
+                            <Key className="w-3.5 h-3.5 text-amber-400" /> Redefinir Senha
+                          </button>
+                        )}
+
                         <button
                           type="button"
-                          onClick={() => {
-                            setResetPwdBarber(b);
-                            setResetPwdValue('');
-                          }}
-                          className="px-3 py-1.5 rounded-xl bg-zinc-900 text-zinc-200 border border-zinc-700 hover:border-amber-500/40 text-[11px] font-bold inline-flex items-center gap-1.5 transition"
+                          disabled={barberAccountLoading}
+                          onClick={() => handleToggleBarberAccount(b)}
+                          className={`px-3 py-1.5 rounded-xl text-[11px] font-bold inline-flex items-center gap-1.5 transition ${
+                            isBlocked
+                              ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25'
+                              : 'bg-rose-500/15 text-rose-400 border border-rose-500/30 hover:bg-rose-500/25'
+                          }`}
                         >
-                          <Key className="w-3.5 h-3.5 text-amber-400" /> Redefinir Senha
+                          {isBlocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                          {isBlocked ? 'Reativar' : 'Bloquear'}
                         </button>
-                      )}
-
-                      <button
-                        type="button"
-                        disabled={barberAccountLoading}
-                        onClick={() => handleToggleBarberAccount(b)}
-                        className={`px-3 py-1.5 rounded-xl text-[11px] font-bold inline-flex items-center gap-1.5 transition ${
-                          isBlocked
-                            ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25'
-                            : 'bg-rose-500/15 text-rose-400 border border-rose-500/30 hover:bg-rose-500/25'
-                        }`}
-                      >
-                        {isBlocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-                        {isBlocked ? 'Reativar' : 'Bloquear'}
-                      </button>
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -8898,15 +9434,22 @@ function OwnerDashboardShell({
         );
       })()}
 
-      {/* MODAL EDITAR BARBEIRO & COMISSÕES */}
+      {/* MODAL EDITAR BARBEIRO, COMISSÕES & QUADRO SEMANAL */}
       {editingBarber && (
-        <div className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm overflow-y-auto flex items-center justify-center p-4">
           <form
             onSubmit={handleSaveEditBarber}
-            className="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-3xl p-6 space-y-4 shadow-2xl"
+            className="w-full max-w-2xl bg-zinc-900 border border-zinc-800 rounded-3xl p-6 space-y-5 shadow-2xl my-8"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-black text-base text-white">Editar Barbeiro & Comissões</h3>
+              <div>
+                <h3 className="font-black text-base text-white flex items-center gap-2">
+                  <Edit3 className="w-4 h-4 text-amber-400" /> Editar Barbeiro & Turnos Semanais
+                </h3>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  Atualize dados cadastrais, comissões e os dias/turnos de trabalho
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setEditingBarber(null)}
@@ -8916,30 +9459,34 @@ function OwnerDashboardShell({
               </button>
             </div>
 
-            <div>
-              <label className="block text-xs font-bold text-zinc-400 uppercase mb-1">Nome</label>
-              <input
-                type="text"
-                required
-                value={editBarberName}
-                onChange={(e) => setEditBarberName(e.target.value)}
-                className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-zinc-400 uppercase mb-1">Especialidade / Cargo</label>
-              <input
-                type="text"
-                value={editBarberRole}
-                onChange={(e) => setEditBarberRole(e.target.value)}
-                className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-bold text-amber-400 uppercase mb-1">Comissão Serviços (%)</label>
+                <label className="block text-xs font-bold text-zinc-400 uppercase mb-1">
+                  Nome do Barbeiro
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editBarberName}
+                  onChange={(e) => setEditBarberName(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-zinc-400 uppercase mb-1">
+                  Especialidade / Cargo
+                </label>
+                <input
+                  type="text"
+                  value={editBarberRole}
+                  onChange={(e) => setEditBarberRole(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-zinc-400 uppercase mb-1">
+                  Comissão Serviços (%)
+                </label>
                 <input
                   type="number"
                   min="0"
@@ -8947,11 +9494,13 @@ function OwnerDashboardShell({
                   required
                   value={editBarberCommission}
                   onChange={(e) => setEditBarberCommission(e.target.value)}
-                  className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-sky-400 uppercase mb-1">Comissão Produtos (%)</label>
+                <label className="block text-xs font-bold text-zinc-400 uppercase mb-1">
+                  Comissão Produtos (%)
+                </label>
                 <input
                   type="number"
                   min="0"
@@ -8959,25 +9508,33 @@ function OwnerDashboardShell({
                   required
                   value={editBarberProdCommission}
                   onChange={(e) => setEditBarberProdCommission(e.target.value)}
-                  className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
                 />
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="pt-3 border-t border-zinc-800">
+              <BarberScheduleEditor
+                schedule={editBarberSchedule}
+                onChange={setEditBarberSchedule}
+                shop={tenant}
+              />
+            </div>
+
+            <div className="flex gap-2.5 pt-2">
               <button
                 type="button"
                 onClick={() => setEditingBarber(null)}
-                className="px-4 py-2 rounded-xl bg-zinc-800 text-xs font-bold text-zinc-300"
+                className="flex-1 py-3 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-bold text-xs transition"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
                 disabled={barberAccountLoading}
-                className="px-5 py-2 rounded-xl bg-amber-500 text-zinc-950 text-xs font-black"
+                className="flex-1 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-zinc-950 font-black text-xs transition"
               >
-                {barberAccountLoading ? 'Salvando...' : 'Salvar Comissões'}
+                {barberAccountLoading ? 'Salvando...' : 'Salvar Alterações'}
               </button>
             </div>
           </form>
