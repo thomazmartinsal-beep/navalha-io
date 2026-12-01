@@ -4991,6 +4991,7 @@ function OwnerDashboardShell({
   const monthPdvProducts = cashMovements.filter(
     (m) =>
       m.entry_type === 'product' &&
+      !m.appointment_id &&
       getLocalDateStr(m.created_at).startsWith(selectedMonth)
   );
 
@@ -6258,7 +6259,6 @@ function OwnerDashboardShell({
 
   // --- Cálculos do Dashboard Visual da Agenda do Mês ---
   const safeAgendaMonth = agendaMonth || currentMonth;
-  const safeAgendaMonth = agendaMonth || currentMonth;
 
   // Comissão individual acumulada do barbeiro logado no mês selecionado
   const myMonthlyCommission = (() => {
@@ -6285,6 +6285,7 @@ function OwnerDashboardShell({
       (m) =>
         m.barber_id === currentBarber.id &&
         m.entry_type === 'product' &&
+        !m.appointment_id &&
         getLocalDateStr(m.created_at).startsWith(safeAgendaMonth)
     );
 
@@ -6324,7 +6325,6 @@ function OwnerDashboardShell({
       productsCount: myPdvProducts.length + aptsProductsCount,
     };
   })();
-
   const [agendaYearNum, agendaMonthNum] = safeAgendaMonth.split('-').map(Number);
   const daysInAgendaMonth = new Date(agendaYearNum, agendaMonthNum, 0).getDate() || 30;
 
@@ -6558,7 +6558,8 @@ function OwnerDashboardShell({
             <p className="text-[11px] text-zinc-500 mt-0.5">contatos salvos para promoções</p>
           </div>
         )}
-{isBarber && currentBarber && (
+
+        {isBarber && (
           <div className="p-4 rounded-2xl bg-zinc-900/70 border border-emerald-500/25">
             <div className="flex items-center justify-between text-emerald-400 text-xs font-semibold">
               <span>Minha Comissão ({safeAgendaMonth})</span>
@@ -6571,13 +6572,14 @@ function OwnerDashboardShell({
               })}
             </p>
             <p className="text-[11px] text-zinc-500 mt-0.5">
-              {myMonthlyCommission.servicesCount} atend. ({currentBarber.commission_percent ?? 0}%)
+              {myMonthlyCommission.servicesCount} atend. ({currentBarber?.commission_percent ?? 0}%)
               {myMonthlyCommission.productsCount > 0
-                ? ` + ${myMonthlyCommission.productsCount} prod. (${currentBarber.product_commission_percent ?? 0}%)`
+                ? ` + ${myMonthlyCommission.productsCount} prod. (${currentBarber?.product_commission_percent ?? 0}%)`
                 : ''}
             </p>
           </div>
         )}
+
         {isManager && modFinanceiro && (
           <div className="p-4 rounded-2xl bg-zinc-900/70 border border-emerald-500/25">
             <div className="flex items-center justify-between text-emerald-400 text-xs font-semibold">
