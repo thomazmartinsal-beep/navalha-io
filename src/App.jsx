@@ -6258,6 +6258,73 @@ function OwnerDashboardShell({
 
   // --- Cálculos do Dashboard Visual da Agenda do Mês ---
   const safeAgendaMonth = agendaMonth || currentMonth;
+  const safeAgendaMonth = agendaMonth || currentMonth;
+
+  // Comissão individual acumulada do barbeiro logado no mês selecionado
+  const myMonthlyCommission = (() => {
+    if (!isBarber || !currentBarber) {
+      return { total: 0, servicesCount: 0, productsCount: 0 };
+    }
+
+    const serviceRate = Number(currentBarber.commission_percent || 0) / 100;
+    const productRate = Number(currentBarber.product_commission_percent ?? 0) / 100;
+
+    const myCompletedApts = scopedAppointments.filter(
+      (a) => a.status === 'completed' && a.date?.startsWith(safeAgendaMonth)
+    );
+
+    const myPdvServices = cashMovements.filter(
+      (m) =>
+        m.barber_id === currentBarber.id &&
+        m.entry_type === 'service' &&
+        !m.appointment_id &&
+        getLocalDateStr(m.created_at).startsWith(safeAgendaMonth)
+    );
+
+    const myPdvProducts = cashMovements.filter(
+      (m) =>
+        m.barber_id === currentBarber.id &&
+        m.entry_type === 'product' &&
+        getLocalDateStr(m.created_at).startsWith(safeAgendaMonth)
+    );
+
+    const aptsServiceComm = myCompletedApts.reduce(
+      (acc, a) => acc + getAppointmentServiceAmount(a) * serviceRate,
+      0
+    );
+    const aptsProductComm = myCompletedApts.reduce(
+      (acc, a) => acc + getAppointmentProductsTotal(a) * productRate,
+      0
+    );
+    const pdvServiceComm = myPdvServices.reduce(
+      (acc, m) =>
+        acc +
+        (m.commission_amount != null
+          ? Number(m.commission_amount)
+          : Number(m.amount || 0) * serviceRate),
+      0
+    );
+    const pdvProductComm = myPdvProducts.reduce(
+      (acc, m) =>
+        acc +
+        (m.commission_amount != null
+          ? Number(m.commission_amount)
+          : Number(m.amount || 0) * productRate),
+      0
+    );
+
+    const aptsProductsCount = myCompletedApts.reduce(
+      (acc, a) => acc + (Array.isArray(a.selected_products) ? a.selected_products.length : 0),
+      0
+    );
+
+    return {
+      total: aptsServiceComm + aptsProductComm + pdvServiceComm + pdvProductComm,
+      servicesCount: myCompletedApts.length + myPdvServices.length,
+      productsCount: myPdvProducts.length + aptsProductsCount,
+    };
+  })();
+
   const [agendaYearNum, agendaMonthNum] = safeAgendaMonth.split('-').map(Number);
   const daysInAgendaMonth = new Date(agendaYearNum, agendaMonthNum, 0).getDate() || 30;
 
@@ -6491,7 +6558,26 @@ function OwnerDashboardShell({
             <p className="text-[11px] text-zinc-500 mt-0.5">contatos salvos para promoções</p>
           </div>
         )}
-
+{isBarber && currentBarber && (
+          <div className="p-4 rounded-2xl bg-zinc-900/70 border border-emerald-500/25">
+            <div className="flex items-center justify-between text-emerald-400 text-xs font-semibold">
+              <span>Minha Comissão ({safeAgendaMonth})</span>
+              <TrendingUp className="w-4 h-4" />
+            </div>
+            <p className="text-2xl font-black text-emerald-400 mt-1.5">
+              {myMonthlyCommission.total.toLocaleString('pt-BR', {
+                style: 'currency',
+                currency: 'BRL',
+              })}
+            </p>
+            <p className="text-[11px] text-zinc-500 mt-0.5">
+              {myMonthlyCommission.servicesCount} atend. ({currentBarber.commission_percent ?? 0}%)
+              {myMonthlyCommission.productsCount > 0
+                ? ` + ${myMonthlyCommission.productsCount} prod. (${currentBarber.product_commission_percent ?? 0}%)`
+                : ''}
+            </p>
+          </div>
+        )}
         {isManager && modFinanceiro && (
           <div className="p-4 rounded-2xl bg-zinc-900/70 border border-emerald-500/25">
             <div className="flex items-center justify-between text-emerald-400 text-xs font-semibold">
